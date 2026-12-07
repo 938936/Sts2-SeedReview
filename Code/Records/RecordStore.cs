@@ -34,6 +34,25 @@ internal static class RecordStore
         }
     }
 
+    internal static bool Export(DetailedRunRecord record, string path)
+    {
+        try
+        {
+            if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                path += ".json";
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(directory))
+                Directory.CreateDirectory(directory);
+            File.WriteAllText(path, JsonSerializer.Serialize(record, Options));
+            return true;
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to export record {record.Id}: {error}");
+            return false;
+        }
+    }
+
     internal static void Delete(DetailedRunRecord record)
     {
         try
@@ -86,6 +105,19 @@ internal static class RecordStore
     {
         return LoadAll()
             .Where(r => r.Seed == seed && !r.Completed)
+            .OrderByDescending(r => r.CreatedAt)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Finds the unfinished record for a run that is no longer in memory (for example after a
+    /// restart followed by Abandon Run in the main menu). The start time must match so an
+    /// unrelated run that reused the same seed is never finalized by mistake.
+    /// </summary>
+    internal static DetailedRunRecord? FindOpen(string seed, long startTime)
+    {
+        return LoadAll()
+            .Where(r => r.Seed == seed && r.StartTime == startTime && !r.Completed)
             .OrderByDescending(r => r.CreatedAt)
             .FirstOrDefault();
     }

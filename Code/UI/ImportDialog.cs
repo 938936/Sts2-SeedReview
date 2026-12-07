@@ -114,6 +114,32 @@ internal static class ExportDialogs
         });
     }
 
+    internal static void ExportRecord(DetailedRunRecord record)
+    {
+        var tree = Engine.GetMainLoop() as SceneTree;
+        if (tree?.Root == null)
+            return;
+        var exports = Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "exports");
+        Directory.CreateDirectory(exports);
+        RitsuFileDialog.Show(tree.Root, new RitsuFileDialogOptions
+        {
+            Title = "导出对局记录",
+            Mode = FileDialog.FileModeEnum.SaveFile,
+            StateKey = "SeedReview.export.record",
+            InitialDirectory = exports,
+            InitialFile = $"{record.StartTime}_{record.Seed}_{record.Id}.json",
+            Filters = ["*.json;SeedReview 记录"]
+        }, paths =>
+        {
+            if (paths.Count == 0)
+                return;
+            if (RecordStore.Export(record, paths[0]))
+                RitsuToastService.ShowInfo("对局记录已导出。", "种子复盘");
+            else
+                RitsuToastService.ShowError("导出对局记录失败。", "种子复盘");
+        });
+    }
+
     internal static void ExportRecords()
     {
         var tree = Engine.GetMainLoop() as SceneTree;

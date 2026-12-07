@@ -178,7 +178,7 @@ internal static class RewardOverrides
         }
     }
 
-    private static int OptionCountOf(CardReward reward)
+    internal static int OptionCountOf(CardReward reward)
     {
         try
         {

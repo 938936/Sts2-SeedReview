@@ -125,6 +125,32 @@ internal static class ReviewLog
         }
     }
 
+    /// <summary>
+    /// Writes an end marker for the review log. This also works when the run was abandoned from
+    /// the main menu, where the live RunState has already been destroyed.
+    /// </summary>
+    internal static void Finish(SerializableRun? save, bool victory, bool abandoned)
+    {
+        if (_runFolder == null || !ReviewRuntime.IsActive)
+            return;
+        lock (Gate)
+        {
+            var lastPoint = save?.MapPointHistory.LastOrDefault()?.LastOrDefault();
+            var payload = new
+            {
+                at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                victory,
+                abandoned,
+                start_time = save?.StartTime,
+                seed = save?.SerializableRng?.Seed,
+                floor = save?.MapPointHistory.Sum(a => a.Count),
+                room = lastPoint?.Rooms.LastOrDefault()?.RoomType.ToString(),
+                room_model = lastPoint?.Rooms.LastOrDefault()?.ModelId?.ToString()
+            };
+            Write("run-end.json", payload);
+        }
+    }
+
     internal static void Override(RunState run, string kind, string? original, string? replacement,
         string? note = null, IReadOnlyDictionary<string, string>? details = null)
     {

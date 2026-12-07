@@ -8,8 +8,10 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - 两种复盘模式：
   - `VanillaRewards`：用历史记录生成卡牌/药水序列，在奖励生成完成后覆写。
   - `DetailedRandom`：使用本 Mod 的详细记录，在进房前恢复奖励相关随机数，让奖励自然生成。
-- 自动记录标准/恐惧单人（含自定义）对局的节点随机数、奖励、商店、事件信息。
+  - 复盘对局本身也会记录；记录中保存本局是否为复盘对局及复盘方式，再次复盘时自动沿用相同方式。
+- 自动记录标准/恐惧单人（含自定义）对局以及复盘对局的节点随机数、奖励、商店、事件信息。
 - 复盘状态通过 RitsuLib `RunSavedData` 写入对局存档（mod id `SeedReview`，key `review`）。
+- 从主菜单「放弃」也会收尾详细记录；进程重启后按 `seed + StartTime` 从磁盘找回未完成记录。
 - 详细记录与日志写到 `%APPDATA%\SlayTheSpire2\SeedReview\`。
 
 ## 构建与部署
@@ -31,7 +33,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - `Code/Review/RngOverrides.cs`：随机数覆写；只允许恢复 `RewardRngPolicy` 白名单中的 RNG。
 - `Code/Review/ReviewRuntime.cs`：当前复盘状态、房间键、序列分配与持久化。
 - `Code/Review/ReviewStarter.cs`：校验并启动复盘对局（原始种子/角色/进阶/模式，`isCustomGame: true`）。
-- `Code/Records/RunRecorder.cs`：正常对局自动记录；`RecordStore.cs` 负责磁盘读写。
+- `Code/Records/RunRecorder.cs`：正常/复盘对局自动记录；`RecordStore.cs` 负责磁盘读写。
 - `Code/Patches/GamePatches.cs`：全部 Harmony 补丁，统一在这里找/加补丁。
 - `Code/UI/`：历史选择、记录浏览、导入导出、Godot 窗口辅助；`UiHelpers.cs` 负责关闭 RitsuLib 设置工作区（必须 `Pop` 子菜单栈，不能只 `Hide`）。
 - `docs/code-structure.md`、`docs/development.md`：详细架构与开发说明。
@@ -55,6 +57,9 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - 序列消费必须用分配键（`roomKey:kind:ordinal`）并持久化；读档后不能重复推进 `Next`。
   每次覆写/推进后调用 `ReviewRuntime.Persist(run)`。
 - `ReviewLog.SaveRun` / `Override` 只在 `ReviewRuntime.IsActive` 时写日志；不要污染上一局复盘日志。
+- 详细记录的复盘对局也会写 `records`，以便玩家对复盘对局再次复盘。
+- `RunRecorder.Finish` 必须能在没有存活 `RunState` 时工作（主菜单放弃），按 `seed + StartTime` 从磁盘兜底。
+- `RunManager.EnterRoomInternal` Prefix 里 `EventRoom.LocalMutableEvent` 还不可用（`EventSynchronizer.BeginEvent` 尚未执行），访问会 `IndexOutOfRange`；事件选项必须放到 `EventSynchronizer.BeginEvent` Postfix 记录。
 - 水晶球占卜事件（`CRYSTAL_SPHERE`）按需求显式跳过，不覆写奖励或随机数。
 - 修改 `SeedReview.json` 的 `id` 会导致设置和已有复盘存档失配；不要改。
 - `ReviewPlan` / `DetailedRunRecord` 是持久化 JSON 模型：字段只增不删，改名要加兼容。

@@ -27,7 +27,11 @@ internal static class PlanBuilder
         var player = history.Players.FirstOrDefault();
         var plan = new ReviewPlan
         {
-            Mode = details != null ? ReviewMode.DetailedRandom : ReviewMode.VanillaRewards,
+            Mode = details != null
+                ? (details.IsReview && details.ReviewMode is { } recordedMode
+                    ? recordedMode
+                    : ReviewMode.DetailedRandom)
+                : ReviewMode.VanillaRewards,
             SourceId = details?.Id ?? $"history:{history.StartTime}",
             Seed = history.Seed,
             Character = player?.Character.ToString() ?? "",
@@ -65,6 +69,7 @@ internal static class PlanBuilder
                 });
             }
 
+            PopulateRecordedRewards(plan, details);
             plan.EventRngNodes = details.EventRngNodes.Select(CloneNode).ToList();
             plan.RelicRngNodes = details.RelicRngNodes.Select(CloneNode).ToList();
             return plan;
@@ -149,7 +154,9 @@ internal static class PlanBuilder
 
         var plan = new ReviewPlan
         {
-            Mode = ReviewMode.DetailedRandom,
+            Mode = record.IsReview && record.ReviewMode is { } recordedMode
+                ? recordedMode
+                : ReviewMode.DetailedRandom,
             SourceId = record.Id,
             Seed = record.Seed,
             Character = record.Character,
@@ -187,8 +194,105 @@ internal static class PlanBuilder
             });
         }
 
+        PopulateRecordedRewards(plan, record);
         return plan;
     }
+
+    /// <summary>
+    /// Builds the reward tables used by <see cref="ReviewMode.VanillaRewards"/>. This is needed
+    /// when the source run is itself a VanillaRewards replay: its rewards were overridden and may
+    /// not match what the recorded RNG would generate naturally, so the recorded identities must
+    /// be replayed again with the same reward-sequence mode.
+    /// </summary>
+    private static void PopulateRecordedRewards(ReviewPlan plan, DetailedRunRecord record)
+    {
+        // Only the reward-sequence mode consumes these tables. DetailedRandom replays RNG only.
+        if (plan.Mode != ReviewMode.VanillaRewards)
+            return;
+
+        // Older or partially written records may not contain any reward table at all. In that case
+        // leave the sequences empty so the review falls back to the previous RNG-only behaviour.
+        var hasRecordedRewards = record.Nodes.Any(n =>
+            n.CardRewards.Count > 0 || n.PotionRewards.Count > 0 ||
+            n.EventOptions.Any(o => o.WasChosen && (o.CardGroups.Count > 0 || o.PotionSlots.Count > 0)));
+        if (!hasRecordedRewards)
+            return;
+
+        foreach (var node in record.Nodes)
+        {
+            var category = CategoryOf(node.MapPointType, node.RoomType);
+            if (category != null)
+            {
+                var cardSequence = plan.CardSequence(category);
+                if (cardSequence != null)
+                {
+                    if (node.CardRewards.Count == 0)
+                        cardSequence.Entries.Add(new RewardGroup());
+                    else
+                        cardSequence.Entries.AddRange(node.CardRewards.Select(CloneGroup));
+                }
+
+                var potionSequence = plan.PotionSequence(category);
+                if (potionSequence != null)
+                {
+                    if (node.PotionRewards.Count == 0)
+                        potionSequence.Entries.Add(new PotionSlot());
+                    else
+                        potionSequence.Entries.AddRange(node.PotionRewards.Select(ClonePotion));
+                }
+            }
+
+            if (IsEventNode(node))
+                PopulateEventRewards(plan, node);
+        }
+    }
+
+    private static bool IsEventNode(DetailedNodeRecord node) =>
+        node.MapPointType == nameof(MapPointType.Ancient) ||
+        node.RoomType == nameof(RoomType.Event);
+
+    private static void PopulateEventRewards(ReviewPlan plan, DetailedNodeRecord node)
+    {
+        if (string.IsNullOrWhiteSpace(node.ModelId))
+            return;
+
+        var chosenOptions = node.EventOptions.Where(o => o.WasChosen).ToList();
+        foreach (var option in chosenOptions)
+        {
+            var record = plan.Events.FirstOrDefault(e =>
+                e.EventId == node.ModelId && e.OptionKey == option.OptionKey);
+            if (record == null)
+            {
+                record = new EventRewardRecord
+                {
+                    EventId = node.ModelId,
+                    OptionKey = option.OptionKey
+                };
+                plan.Events.Add(record);
+            }
+            record.CardGroups.AddRange(option.CardGroups.Select(CloneGroup));
+            record.PotionSlots.AddRange(option.PotionSlots.Select(ClonePotion));
+        }
+
+        // Rewards that were recorded on the node itself (for example a card reward granted
+        // after the event finished) belong to the last chosen option, matching the runtime key.
+        if (node.CardRewards.Count == 0 && node.PotionRewards.Count == 0)
+            return;
+        var targetKey = chosenOptions.LastOrDefault()?.OptionKey ?? "";
+        var target = plan.Events.FirstOrDefault(e =>
+            e.EventId == node.ModelId && e.OptionKey == targetKey);
+        if (target == null)
+        {
+            target = new EventRewardRecord { EventId = node.ModelId, OptionKey = targetKey };
+            plan.Events.Add(target);
+        }
+        target.CardGroups.AddRange(node.CardRewards.Select(CloneGroup));
+        target.PotionSlots.AddRange(node.PotionRewards.Select(ClonePotion));
+    }
+
+    private static RewardGroup CloneGroup(RewardGroup group) => group.Copy();
+
+    private static PotionSlot ClonePotion(PotionSlot slot) => new() { PotionId = slot.PotionId };
 
     public static string? CategoryOf(MapPointType pointType, RoomType roomType)
     {

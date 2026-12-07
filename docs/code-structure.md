@@ -50,7 +50,7 @@ SeedReview/
     │   └── GamePatches.cs          # 全部 Harmony 补丁
     ├── Records/
     │   ├── RecordStore.cs          # 详细记录磁盘存储
-    │   └── RunRecorder.cs          # 正常对局自动记录
+    │   └── RunRecorder.cs          # 正常/复盘对局自动记录
     ├── Review/
     │   ├── PlanBuilder.cs          # 历史记录/详细记录 -> 复盘计划
     │   ├── ReviewRuntime.cs        # 当前复盘运行状态
@@ -97,6 +97,8 @@ SeedReview/
   - 事件奖励表
   - 可直接给奖励的遗物表
   - 详细记录中的节点随机数序列
+  - 复盘对局记录中的原复盘方式（`IsReview` / `ReviewMode`），再次复盘时沿用
+  - `VanillaRewards` 复盘对局再次复盘时，从详细记录补齐卡牌/药水序列与事件奖励表
 
 #### `ReviewStarter`
 
@@ -182,16 +184,16 @@ SeedReview/
 
 #### `RunRecorder`
 
-正常对局自动记录器：
+正常对局和复盘对局的自动记录器：
 
-- `Start(RunState)`：新对局开始时创建记录。
+- `Start(RunState)`：新对局开始时创建记录；复盘对局同样记录，方便之后再次复盘。
 - `Resume(RunState)`：读档时按种子恢复未完成记录。
 - `EnterRoom(...)`：记录节点入口随机数、卡牌、遗物。
-- `CardReward(...)` / `PotionReward(...)` / `RelicReward(...)`：记录奖励。
+- `CardReward(...)` / `PotionReward(...)` / `RelicReward(...)`：记录奖励（复盘对局记录覆写后的最终结果）。
 - `Merchant(...)`：记录商店库存。
 - `ChooseOption(...)`：记录事件选项。
 - `OnSave(...)`：每次存档持久化。
-- `Finish(...)`：对局结束时写入完整记录。
+- `Finish(SerializableRun, ...)`：对局结束时写入完整记录。主菜单「放弃」时没有存活的 `RunState`，`Finish` 会按 `seed + StartTime` 从磁盘找回最后一份未完成记录再收尾。
 
 #### `RecordStore`
 
@@ -203,6 +205,8 @@ SeedReview/
 ```
 
 - 通过 `StartTime + Seed + Id` 关联历史记录。
+- `FindCurrent(seed)`：读档时找最新的未完成记录。
+- `FindOpen(seed, startTime)`：进程重启后从磁盘找回未完成记录（主菜单放弃场景）。
 - 保存新数据时清理同一 `Id` 的旧文件，避免 `StartTime` 修正后留下重复文件。
 
 ### 3.4 `Patches` 目录
@@ -220,10 +224,11 @@ SeedReview/
 | 7 | `RewardsSet.WithRewardsFromRoom` | Postfix | 增删战斗药水奖励 |
 | 8 | `MerchantInventory.Setup` | Postfix | 覆写或记录商店 |
 | 9 | `EventOption.Chosen` | Prefix | 记录玩家选择的事件选项 |
-| 10 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 持久化复盘状态、写存档日志、持久化详细记录 |
-| 11 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志 |
-| 12 | `RelicCmd.Obtain(RelicModel,Player,int)` | Prefix | 遗物获取前随机数覆写 / 记录遗物 |
-| 13 | `NRunHistory.DisplayRun` | Postfix | 历史记录页面添加“复盘此局”按钮 |
+| 10 | `EventSynchronizer.BeginEvent` | Postfix | 事件 mutable 实例创建后记录可见选项（不能在建房 Prefix 访问 `LocalMutableEvent`） |
+| 11 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 持久化复盘状态、写存档日志、持久化详细记录 |
+| 12 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志（含主菜单放弃） |
+| 13 | `RelicCmd.Obtain(RelicModel,Player,int)` | Prefix | 遗物获取前随机数覆写 / 记录遗物 |
+| 14 | `NRunHistory.DisplayRun` | Postfix | 历史记录页面添加“复盘此局”按钮 |
 
 ---
 
@@ -329,7 +334,7 @@ RunManager.SetUpNewSingleplayer
 RunManager.InitializeNewRun Postfix
         │
         ├── ReviewRuntime.Activate(run)
-        └── RunRecorder.Start(run)（复盘时跳过）
+        └── RunRecorder.Start(run)（复盘对局同样记录）
 ```
 
 ### 5.2 奖励序列覆写模式
@@ -376,7 +381,13 @@ RelicCmd.Obtain Prefix
   └── 按遗物 ID 取 RelicRngNodes 并恢复随机数
 ```
 
+> 随机数覆写依赖录制时的随机状态。若被复盘的对局本身是“奖励序列覆写”复盘，
+> 其奖励可能并非当时随机数自然生成的结果；因此详细记录会保存 `IsReview` /
+> `ReviewMode`，再次复盘时强制沿用原复盘方式，而不是改换模式。
+
 ### 5.4 自动记录
+
+正常对局和复盘对局使用同一套记录器：
 
 ```text
 InitializeNewRun / InitializeSavedRun
@@ -385,23 +396,35 @@ InitializeNewRun / InitializeSavedRun
 
 EnterRoomInternal Prefix
   │
+  ├── 复盘对局：RngOverrides.ApplyForRoom + ReviewLog.Floor
   └── RunRecorder.EnterRoom：快照随机数、卡牌、遗物
 
 CardReward.Populate / PotionReward.Populate / RelicCmd.Obtain
   │
-  └── 记录奖励
+  └── 记录奖励（复盘对局在覆写之后记录最终结果）
 
 MerchantInventory.Setup
   │
   └── 记录商店库存
 
+EventOption.Chosen
+  │
+  └── 记录事件选项
+
+EventSynchronizer.BeginEvent Postfix
+  │
+  └── RunRecorder.EnterEvent：记录事件创建后的可见选项
+
 RunSaveManager.SaveRun Postfix
   │
+  ├── ReviewLog.SaveRun：复盘日志
   └── RunRecorder.OnSave：写磁盘
 
 CreateRunHistoryEntry Postfix
   │
-  └── RunRecorder.Finish：完成记录
+  ├── RunRecorder.Finish：完成记录（主菜单放弃时从磁盘兜底）
+  ├── ReviewLog.Finish：写 run-end.json
+  └── ReviewRuntime.Finish：清理复盘状态
 ```
 
 ---

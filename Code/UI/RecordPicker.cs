@@ -1,5 +1,6 @@
 using Godot;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Runs;
 using SeedReview.Models;
 using SeedReview.Records;
 using SeedReview.Review;
@@ -55,6 +56,11 @@ internal static class RecordPicker
                     ReviewStarter.StartFromRecord(record);
                 }, 42).SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
 
+                WindowKit.AddButton(row, "导出", () =>
+                {
+                    ExportDialogs.ExportRecord(record);
+                }, 42).SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+
                 WindowKit.AddButton(row, "删除", () =>
                 {
                     WindowKit.ShowConfirm("删除记录", $"确定删除种子 {record.Seed} 的记录？", () =>
@@ -101,6 +107,26 @@ internal static class RecordPicker
 
         var time = DateTimeOffset.FromUnixTimeSeconds(record.StartTime).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         var status = record.Completed ? "已结束" : "进行中";
-        return $"{time}  |  {character}  |  A{record.Ascension}  |  种子 {record.Seed}  |  {record.Nodes.Count} 节点  |  {status}";
+        var mode = ModeName(record.GameMode) + (record.IsCustom ? "（自定义）" : "");
+        var review = record.IsReview
+            ? "  |  " + ReviewModeName(record.ReviewMode)
+            : "";
+        return $"{time}  |  {character}  |  A{record.Ascension}  |  {mode}  |  种子 {record.Seed}  |  {record.Nodes.Count} 节点  |  {status}{review}";
     }
+
+    private static string ModeName(int value) => (GameMode)value switch
+    {
+        GameMode.Standard => "标准",
+        GameMode.Daily => "每日",
+        GameMode.Dread => "恐惧",
+        GameMode.Blitz => "速攻",
+        _ => ((GameMode)value).ToString()
+    };
+
+    private static string ReviewModeName(ReviewMode? mode) => mode switch
+    {
+        ReviewMode.VanillaRewards => "复盘·奖励序列覆写",
+        ReviewMode.DetailedRandom => "复盘·随机数覆写",
+        _ => "复盘·未知方式"
+    };
 }

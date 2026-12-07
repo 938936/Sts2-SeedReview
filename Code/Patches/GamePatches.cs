@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Rewards;
@@ -74,9 +75,23 @@ internal static class EnterRoomPatch
             if (!isRestoringRoomStackBase)
                 ReviewLog.Floor(run, room);
         }
-        else
+        // Also record review runs so they can be reviewed again later.
+        RunRecorder.EnterRoom(run, room, isRestoringRoomStackBase);
+    }
+}
+
+[HarmonyPatch(typeof(EventSynchronizer), nameof(EventSynchronizer.BeginEvent))]
+internal static class EventBeginPatch
+{
+    private static void Postfix(EventSynchronizer __instance)
+    {
+        try
         {
-            RunRecorder.EnterRoom(run, room, isRestoringRoomStackBase);
+            RunRecorder.EnterEvent(__instance.GetLocalEvent());
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: could not record event options: {error.Message}");
         }
     }
 }
@@ -87,19 +102,28 @@ internal static class CardRewardPopulatePatch
     private static void Postfix(CardReward __instance)
     {
         if (ReviewRuntime.IsActive)
-        {
             RewardOverrides.ApplyCardReward(__instance);
-            return;
-        }
         if (!RunRecorder.Recording)
             return;
         var cards = RewardOverrides.CardsOf(__instance);
         if (cards.Count == 0)
             return;
-        RunRecorder.CardReward(new RewardGroup
+        var optionCount = RewardOverrides.OptionCountOf(__instance);
+        var group = new RewardGroup();
+        if (optionCount > 0 && cards.Count > optionCount)
         {
-            Cards = cards.Select(c => CardRef.From(c.Card.ToSerializable())).ToList()
-        });
+            // Vanilla appends relic-hook options after the base offer. Keeping them separate lets
+            // the replay drop them again when the current run lacks that relic effect.
+            group.Cards.AddRange(cards.Take(optionCount)
+                .Select(c => CardRef.From(c.Card.ToSerializable())));
+            group.AddedCards.AddRange(cards.Skip(optionCount)
+                .Select(c => CardRef.From(c.Card.ToSerializable())));
+        }
+        else
+        {
+            group.Cards.AddRange(cards.Select(c => CardRef.From(c.Card.ToSerializable())));
+        }
+        RunRecorder.CardReward(group);
     }
 }
 
@@ -111,7 +135,6 @@ internal static class PotionRewardPopulatePatch
         if (ReviewRuntime.IsActive)
         {
             RewardOverrides.ApplyPotionReward(__instance);
-            return;
         }
         if (!RunRecorder.Recording)
             return;
@@ -150,10 +173,7 @@ internal static class MerchantSetupPatch
             return;
 
         if (ReviewRuntime.IsActive)
-        {
             RewardOverrides.ApplyMerchant(__instance);
-            return;
-        }
 
         if (!RunRecorder.Recording)
             return;
@@ -176,8 +196,7 @@ internal static class EventOptionChosenPatch
 {
     private static void Prefix(EventOption __instance)
     {
-        if (!ReviewRuntime.IsActive)
-            RunRecorder.ChooseOption(__instance);
+        RunRecorder.ChooseOption(__instance);
     }
 }
 
@@ -200,11 +219,14 @@ internal static class CreateRunHistoryPatch
 {
     private static void Postfix(SerializableRun run, bool victory, bool isAbandoned)
     {
+        // This also runs when the player abandons from the main menu, where no live RunState
+        // exists. RunRecorder then falls back to the unfinished record on disk.
+        RunRecorder.Finish(run, victory, isAbandoned);
+
         var state = RunManager.Instance?.DebugOnlyGetState();
-        if (state == null)
-            return;
-        RunRecorder.Finish(state, run, victory, isAbandoned);
-        ReviewLog.SaveRun(state, run);
+        if (state != null)
+            ReviewLog.SaveRun(state, run);
+        ReviewLog.Finish(run, victory, isAbandoned);
         ReviewRuntime.Finish();
     }
 }
@@ -225,10 +247,10 @@ internal static class RelicObtainPatch
                 plan.FindRelic(relicId) is { } record)
                 RewardOverrides.BeginRelicReward(record, relicId);
         }
-        else if (RunRecorder.Recording)
-        {
+
+        // Also record relics obtained during review runs.
+        if (RunRecorder.Recording)
             RunRecorder.RelicReward(relicId, run, player);
-        }
     }
 }
 

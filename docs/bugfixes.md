@@ -5,6 +5,119 @@
 
 ---
 
+## 2026-12-08 再次复盘“复盘对局”时奖励不一致；记录浏览缺少模式与单条导出
+
+### 现象
+
+- 从 RitsuLib 设置页使用「本 Mod 对局记录」再次复盘一局对局时，战斗卡牌奖励与药水奖励和该对局不同。
+- 示例：被复盘的对局 1 幕 2 层卡牌为 `BACKSTAB / DEFLECT / BOUNCING_FLASK`、药水为 `DEXTERITY_POTION`，再次复盘生成的是 `BACKFLIP / SKEWER / PRECISE_CUT`、`FORTIFIER`。
+- 记录浏览器列表不显示游戏模式；每条记录只能复盘/删除，不能单独导出。
+
+### 根因
+
+- 被复盘的那局对局实际上也是一个复盘对局，而且使用「奖励序列覆写」（`VanillaRewards`）生成奖励。
+- 详细记录只保存了运行结果，没有记录“本局是否复盘对局”以及“使用了哪种复盘方式”。
+- `PlanBuilder.FromDetailedRecord` 对所有详细记录一律生成 `DetailedRandom` 计划，因此再次复盘时会从「奖励序列覆写」切换成「随机数覆写」。
+- 原对局的卡牌/药水是覆写结果，不一定与当时随机数自然生成的结果一致；再按随机数自然生成自然会出现偏差。
+- 另外，`FromDetailedRecord` 只写 RNG 快照，不写卡牌/药水序列，导致即使强制回 `VanillaRewards` 也没有可用的奖励表。
+
+### 修复
+
+- `DetailedRunRecord` 新增 `IsReview`、`ReviewMode`：
+  - `RunRecorder.Start` 在启动对局时记录本局是否为复盘对局及复盘方式。
+  - `RunRecorder.Resume` 对旧记录做防御性补写。
+- `PlanBuilder` 选择模式时优先使用记录中的复盘方式：
+  - 普通对局仍使用 `DetailedRandom`。
+  - 复盘对局再次复盘时强制使用相同模式（`VanillaRewards` 或 `DetailedRandom`）。
+- `PlanBuilder.PopulateRecordedRewards` 在 `VanillaRewards` 计划中从详细记录补齐战斗卡牌/药水序列与事件奖励表，保证“奖励序列覆写”再次复盘有数据可用。
+- `RunRecorder.CardReward` 写入记录时按 `CardReward.OptionCount` 把基础候选与遗物追加候选拆到 `Cards` / `AddedCards`，后续复盘可按当前遗物状态正确去留。
+- 记录浏览器：
+  - 列表显示游戏模式（标准/每日/恐惧/速攻）、「自定义」标记，以及该记录是否为复盘对局及其复盘方式。
+  - 每条记录新增「导出」按钮，通过保存文件对话框导出单条 JSON 到指定位置（默认 `SeedReview/exports`）。
+
+### 验证要点
+
+1. 以 `VanillaRewards` 完成一局复盘后，再次复盘该局记录时应自动继续使用 `VanillaRewards`，1 幕 2 层仍为 `BACKSTAB / DEFLECT / BOUNCING_FLASK` + `DEXTERITY_POTION`。
+2. `review-start.json` 的 `plan.Mode` 与被复盘记录相同；`CardSequences` / `PotionSequences` 在 `VanillaRewards` 下不再为空。
+3. `save-XXX.json` 的 `overrides` 中有 `card_reward` / `potion_reward` / `potion_presence`。
+4. 普通对局再次复盘仍使用 `DetailedRandom`。
+5. 记录浏览器能看到模式、复盘方式，单条导出得到可被「导入记录复盘」重新导入的 JSON。
+
+### 已知限制
+
+- 旧版本写出的详细记录没有 `IsReview` / `ReviewMode`，无法自动判断来源方式；需要重新产生记录才能获得正确行为。
+- 商店奖励未纳入这次详细记录回放，仍保持原有处理方式。
+
+---
+
+## 2026-12-08 启动复盘时 IndexOutOfRange（EventRoom.LocalMutableEvent）
+
+### 现象
+
+- 启动复盘对局时报错：
+  `复盘对局启动失败：Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')`
+- 通常发生在开局第一个房间为先古事件（如涅奥）时，复盘对局无法继续。
+
+### 根因
+
+- 为了让复盘对局也生成详细记录，`RunRecorder.EnterRoom` 开始参与复盘对局的记录。
+- `EnterRoom` 在 `RunManager.EnterRoomInternal` 的 Prefix 执行，此时房间还没有调用 `EventRoom.EnterInternal`，`EventSynchronizer.BeginEvent` 尚未创建 mutable 事件，`_events` 列表为空。
+- `RunRecorder.EnterRoom` 访问 `EventRoom.LocalMutableEvent`，其内部调用 `GetEventForPlayer` → `_events[playerSlotIndex]`，于是抛出 `ArgumentOutOfRangeException`。
+- 普通对局如果第一个房间也是事件，同样会触发；只是之前没有在复盘启动路径上暴露出来。
+
+### 修复
+
+- `RunRecorder.EnterRoom` 不再访问 `LocalMutableEvent`，只记录事件 ID 和事件 RNG 快照。
+- 新增 `RunRecorder.EnterEvent(EventModel)`，在 `EventSynchronizer.BeginEvent` Postfix 中记录当前可见事件选项。
+- 新增 `EventBeginPatch`，并用 `try/catch` 包裹，避免记录失败中断对局。
+- `EventOption.Chosen` 仍然记录实际选择，未选择选项由 `BeginEvent` 记录。
+
+### 验证要点
+
+1. 从历史或详细记录启动一局复盘，第一个房间为先古事件时不再报 `IndexOutOfRange`。
+2. 复盘日志与详细记录中能看到 `EVENT.NEOW` 节点及三个初始选项。
+3. 选择事件选项后，`EventOptions` 中对应项 `WasChosen = true`。
+4. 普通对局第一个房间为事件时同样不报错。
+5. 事件 RNG 节点仍正常写入详细记录，供随机数覆写模式再次复盘。
+
+---
+
+## 2026-12-07 主菜单放弃对局不写记录 / 复盘对局无法再次复盘
+
+### 现象
+
+- 对局进行中退回主菜单，再选择「放弃」后，本 Mod 的详细对局记录没有收尾，记录永远停留在「进行中」。
+- 复盘对局本身不会生成详细记录，因此历史记录页面虽然能看到该复盘对局，却只能退回奖励序列覆写模式，无法基于该对局再次使用随机数覆写复盘。
+- 若一局复盘对局从主菜单放弃，内存中的复盘状态也没有被清理，之后新开的普通对局可能被误判为仍在复盘。
+
+### 根因
+
+- `RunHistoryUtilities.CreateRunHistoryEntry` 的 Postfix 直接从 `RunManager.Instance.DebugOnlyGetState()` 取 `RunState`，取不到就 `return`。主菜单「放弃」读取的是磁盘上的 `SerializableRun`，此时 `RunManager.State` 已经为 `null`，所以 `RunRecorder.Finish`、`ReviewLog.SaveRun` 和 `ReviewRuntime.Finish` 全部被跳过。
+- `RunRecorder.Recording` 显式排除 `ReviewRuntime.IsActive`，`Start` / `Resume` 也直接跳过复盘对局；奖励、商店、事件、遗物补丁在复盘状态下只执行覆写，不执行记录。
+- 进程重启后再从主菜单放弃时，内存中已经没有 `RunRecorder.Current`，只靠内存对象无法收尾磁盘上的未完成记录。
+
+### 修复
+
+- `CreateRunHistoryPatch` 不再要求存活的 `RunState`：
+  - 始终调用 `RunRecorder.Finish(SerializableRun, ...)`。
+  - `RunRecorder` 优先使用内存中的 `Current`；没有时通过 `RecordStore.FindOpen(seed, startTime)` 从磁盘找回最后一次自动存档写入的未完成记录并标记完成。
+  - 有 `RunState` 时继续写最终复盘日志；无论是否有 `RunState`，都调用 `ReviewLog.Finish` 写入 `run-end.json`，并调用 `ReviewRuntime.Finish()` 清理复盘状态。
+- 允许复盘对局参与自动记录：
+  - `RunRecorder.Recording` 只看 `Current != null`，`Start` / `Resume` 不再因 `ReviewRuntime.IsActive` 提前返回。
+  - `EnterRoomInternal`、`EventOption.Chosen`、`RelicCmd.Obtain` 在复盘状态下也会记录。
+  - 卡牌、药水、商店补丁先执行覆写，再记录覆写后的最终结果，保证再次复盘时复现的是这次复盘对局本身。
+- `RecordStore.FindOpen(seed, startTime)` 要求种子和开始时间都匹配，避免误收尾同种子的其他对局。
+
+### 验证要点
+
+1. 正常开局并产生至少一次自动存档，退回主菜单后选择「放弃」，`SeedReview/records` 中对应记录应变为「已结束」。
+2. 放弃前重启游戏，再从主菜单放弃同一局，记录仍能按种子+开始时间正确收尾。
+3. 开始一局复盘，完成若干房间后结束或从主菜单放弃，应生成一条新的详细记录；在历史记录页对该复盘对局再次点击「复盘此局」时，应使用随机数覆写模式。
+4. 复盘对局从主菜单放弃后直接开一局普通对局，不应再触发旧复盘计划的奖励覆写。
+5. 复盘对局在同一进程内结束或从主菜单放弃时，复盘日志目录应出现 `run-end.json`，其中包含 `victory` / `abandoned` / `seed` / `floor`。
+
+---
+
 ## 2026-12-07 复盘启动黑屏遮罩 / 遗物附加奖励被错误复现
 
 问题日志：`1796555409_USV87GY1FA2Q_1796640484`

@@ -389,6 +389,20 @@ public sealed class DetailedRunRecord
     public string BuildId { get; set; } = "";
     public bool Completed { get; set; }
     public bool ExplicitlySaved { get; set; }
+
+    /// <summary>
+    /// True when this run was itself started as a SeedReview replay. Recording the source mode
+    /// lets a later replay of the same run use the same mechanism again instead of switching to
+    /// the other mode and producing different rewards.
+    /// </summary>
+    public bool IsReview { get; set; }
+
+    /// <summary>
+    /// The review mode used by this run when <see cref="IsReview"/> is true. Null for normal runs
+    /// and for records written by older versions.
+    /// </summary>
+    public ReviewMode? ReviewMode { get; set; }
+
     public List<string> Acts { get; set; } = new();
     public List<string> ModifierJson { get; set; } = new();
     public List<DetailedNodeRecord> Nodes { get; set; } = new();

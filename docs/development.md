@@ -241,10 +241,13 @@ seedreview export      # 导出最近复盘日志到 SeedReview/exports
 8. 复盘日志目录生成 `review-start.json`、`save-XXX.json`、`floors.jsonl`。
 9. 正常开启一局标准对局，确认 `records` 目录生成详细记录。
 10. 使用详细记录复盘，确认进入房间时随机数被恢复，奖励自然生成。
-11. 导出日志/记录 ZIP 能正常打开。
-12. 原版历史记录页面「复盘此局」按钮可点击。
-13. 从 RitsuLib 设置页启动复盘后不残留黑屏遮罩（无需按 Esc）。
-14. 用带「吃不完的糖」等附加奖励遗物的历史记录复盘时，未持有该遗物的战斗奖励不会多出附加牌。
+11. 复盘对局生成自己的详细记录；结束或从主菜单放弃后，该记录标记为已结束，并能在历史页面再次复盘。
+12. 对局进行中退回主菜单后选择「放弃」，`records` 中对应记录应收尾；重启游戏后再放弃同一局也应能收尾。
+13. 复盘对局从主菜单放弃后直接开普通对局，不应再触发旧复盘计划。
+14. 导出日志/记录 ZIP 能正常打开。
+15. 原版历史记录页面「复盘此局」按钮可点击。
+16. 从 RitsuLib 设置页启动复盘后不残留黑屏遮罩（无需按 Esc）。
+17. 用带「吃不完的糖」等附加奖励遗物的历史记录复盘时，未持有该遗物的战斗奖励不会多出附加牌。
 
 ### 5.6 排障
 
@@ -288,6 +291,7 @@ seedreview export      # 导出最近复盘日志到 SeedReview/exports
 
 - 奖励覆写模式：不要提前消耗或回退随机数，只在生成完成后替换结果。
 - 随机数覆写模式：只恢复白名单中的奖励相关 RNG。
+- 复盘对局记录必须保存原复盘方式；再次复盘时沿用相同方式，不能在 `VanillaRewards` 与 `DetailedRandom` 之间切换。
 - 不要恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi` 等战斗随机流。
 - 修改 `RewardRngPolicy` 前必须确认不会影响战斗。
 

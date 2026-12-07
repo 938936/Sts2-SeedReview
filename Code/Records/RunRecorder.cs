@@ -21,12 +21,12 @@ internal static class RunRecorder
     private static string? _currentOptionKey;
     private static string? _currentEventId;
 
-    internal static bool Recording => Current != null && !ReviewRuntime.IsActive && ReviewRuntime.PendingPlan == null;
+    // Review runs are recorded too: the player may want to review the review run again.
+    // ReviewRuntime only controls reward/RNG overrides, not whether a detailed record exists.
+    internal static bool Recording => Current != null;
 
     internal static void Start(RunState run)
     {
-        if (ReviewRuntime.IsActive || ReviewRuntime.PendingPlan != null)
-            return;
         if (!ShouldRecord(run) || !SeedReview.Config.ConfigStore.Current.AutoRecord)
             return;
         var player = run.Players.FirstOrDefault();
@@ -41,6 +41,8 @@ internal static class RunRecorder
             GameMode = (int)run.GameMode,
             IsCustom = run.IsCustomGame,
             StartTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            IsReview = ReviewRuntime.IsActive,
+            ReviewMode = ReviewRuntime.Plan?.Mode,
             Acts = run.Acts.Select(a => a.Id.ToString()).ToList(),
             ModifierJson = run.Modifiers.Select(m =>
                 JsonSerializer.Serialize(m.ToSerializable(), JsonSerializationUtility.GetTypeInfo<SerializableModifier>())).ToList()
@@ -53,8 +55,6 @@ internal static class RunRecorder
 
     internal static void Resume(RunState run)
     {
-        if (ReviewRuntime.IsActive || ReviewRuntime.PendingPlan != null)
-            return;
         if (!ShouldRecord(run) || !SeedReview.Config.ConfigStore.Current.AutoRecord)
             return;
         Current = RecordStore.FindCurrent(run.Rng.StringSeed);
@@ -64,6 +64,13 @@ internal static class RunRecorder
             return;
         }
         Current.Completed = false;
+        if (ReviewRuntime.IsActive)
+        {
+            // Defensive: records written before the IsReview/ReviewMode fields existed still
+            // learn their source mode when the replay is resumed.
+            Current.IsReview = true;
+            Current.ReviewMode = ReviewRuntime.Plan?.Mode;
+        }
         CurrentNode = Current.Nodes.LastOrDefault();
         Log.Info($"SeedReview: detailed recording resumed seed={Current.Seed} nodes={Current.Nodes.Count}.");
     }
@@ -106,17 +113,6 @@ internal static class RunRecorder
         if (room is EventRoom eventRoom)
         {
             _currentEventId = eventRoom.ModelId.ToString();
-            var local = eventRoom.LocalMutableEvent;
-            if (local != null)
-            {
-                foreach (var option in local.CurrentOptions)
-                {
-                    var key = option.Title?.LocEntryKey ?? option.TextKey;
-                    var record = node.EventOptions.FirstOrDefault(o => o.OptionKey == key);
-                    if (record == null)
-                        node.EventOptions.Add(new EventOptionRecord { OptionKey = key });
-                }
-            }
 
             if (Current.EventRngNodes.All(n => n.ModelId != _currentEventId || n.Floor != floor))
             {
@@ -134,6 +130,28 @@ internal static class RunRecorder
         else
         {
             _currentEventId = null;
+        }
+    }
+
+    /// <summary>
+    /// Called after the event synchronizer has created the mutable event for each player. The event
+    /// options are not available yet in <see cref="EnterRoom"/> (the room enters before
+    /// <c>EventSynchronizer.BeginEvent</c>), so they are recorded here.
+    /// </summary>
+    internal static void EnterEvent(EventModel localEvent)
+    {
+        if (!Recording || CurrentNode == null)
+            return;
+        var eventId = localEvent.Id.ToString();
+        if (CurrentNode.ModelId != eventId)
+            return;
+
+        foreach (var option in localEvent.CurrentOptions)
+        {
+            var key = option.Title?.LocEntryKey ?? option.TextKey;
+            var record = CurrentNode.EventOptions.FirstOrDefault(o => o.OptionKey == key);
+            if (record == null)
+                CurrentNode.EventOptions.Add(new EventOptionRecord { OptionKey = key });
         }
     }
 
@@ -216,18 +234,44 @@ internal static class RunRecorder
         RecordStore.Save(Current);
     }
 
-    internal static void Finish(RunState run, SerializableRun save, bool victory, bool abandoned)
+    internal static void Finish(SerializableRun save, bool victory, bool abandoned)
     {
-        if (!Recording)
+        var record = ResolveForSave(save);
+        if (record == null)
+        {
+            Reset();
             return;
-        Current!.StartTime = save.StartTime;
-        Current.Seed = save.SerializableRng?.Seed ?? Current.Seed;
-        Current.BuildId = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "";
-        Current.Completed = true;
-        RecordStore.Save(Current);
-        Log.Info($"SeedReview: detailed recording finished seed={Current.Seed} nodes={Current.Nodes.Count} victory={victory} abandoned={abandoned}.");
+        }
+
+        record.StartTime = save.StartTime;
+        record.Seed = save.SerializableRng?.Seed ?? record.Seed;
+        record.BuildId = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "";
+        record.Completed = true;
+        RecordStore.Save(record);
+        var fromDisk = !ReferenceEquals(record, Current);
+        Log.Info($"SeedReview: detailed recording finished seed={record.Seed} nodes={record.Nodes.Count} " +
+                 $"victory={victory} abandoned={abandoned} source={(fromDisk ? "disk" : "memory")}.");
+        Reset();
+    }
+
+    /// <summary>
+    /// The main menu's Abandon Run path has no live <see cref="RunState"/> and may run after a
+    /// restart, so fall back to the unfinished record that was written by the last autosave.
+    /// </summary>
+    private static DetailedRunRecord? ResolveForSave(SerializableRun save)
+    {
+        if (Current != null && (string.IsNullOrWhiteSpace(Current.Seed) || Current.Seed == save.SerializableRng?.Seed))
+            return Current;
+        var seed = save.SerializableRng?.Seed;
+        return string.IsNullOrWhiteSpace(seed) ? null : RecordStore.FindOpen(seed, save.StartTime);
+    }
+
+    private static void Reset()
+    {
         Current = null;
         CurrentNode = null;
+        _currentOptionKey = null;
+        _currentEventId = null;
     }
 
     private static EventOptionRecord? FindOption()

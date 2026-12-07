@@ -41,12 +41,12 @@ internal static class SettingsPage
                         ModSettingsText.Literal("查看记录"),
                         () => RecordPicker.Show(ReviewStarter.StartFromRecord),
                         ModSettingsButtonTone.Normal,
-                        ModSettingsText.Literal("查看、删除或使用本 Mod 持久化的详细对局记录。记录会覆写节点随机数。"))
+                        ModSettingsText.Literal("查看、删除、导出单条记录或使用本 Mod 持久化的详细对局记录。记录会覆写奖励与节点随机数。"))
                     .AddParagraph(
                         "review_note",
                         ModSettingsText.Literal(
                             "原版历史记录缺少未选择事件的奖励与节点随机数，因此只能使用奖励序列覆写；" +
-                            "本 Mod 记录的详细对局可以按节点覆写随机数，使自然生成的奖励与原局一致。")))
+                            "本 Mod 记录的详细对局可以按节点恢复随机数，并按记录覆写卡牌/药水/事件/商店奖励，使复盘奖励与原局一致。")))
                 .AddSection("logs", section => section
                     .WithTitle(ModSettingsText.Literal("日志与导出"))
                     .AddButton(
