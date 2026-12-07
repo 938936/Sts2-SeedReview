@@ -1,0 +1,502 @@
+# 代码结构
+
+本文说明 SeedReview 的目录划分、模块职责、核心数据模型、数据流和补丁位置。
+
+---
+
+## 1. 项目概览
+
+- 项目类型：纯 DLL Mod，无 PCK、无自定义美术资源。
+- 目标框架：`.NET 9`
+- 入口：`Code/ModEntry.cs`
+- 模组声明：`SeedReview.json`
+- 主要依赖：
+  - `sts2.dll`：游戏程序集
+  - `0Harmony.dll`：Harmony 补丁
+  - `GodotSharp.dll`：Godot UI
+  - `STS2-RitsuLib*.dll`：设置页、持久化、文件对话框、Toast
+
+---
+
+## 2. 目录结构
+
+```text
+SeedReview/
+├── SeedReview.csproj
+├── SeedReview.json                 # Mod manifest
+├── Sts2PathDiscovery.props         # 自动发现游戏安装路径
+├── README.md                       # 用户说明
+├── AGENTS.md                       # 项目协作约定
+├── .opencode/
+│   └── skills/
+│       └── problem-diagnosis-and-fix/SKILL.md  # 问题定位与修复 skill
+├── docs/
+│   ├── code-structure.md           # 本文
+│   ├── development.md              # 构建与开发说明
+│   ├── troubleshooting.md          # 问题定位手册
+│   ├── development-experience.md   # 开发经验
+│   └── bugfixes.md                 # 问题修复记录
+└── Code/
+    ├── ModEntry.cs                 # Mod 初始化入口
+    ├── Commands/
+    │   └── SeedReviewConsoleCmd.cs # 开发控制台命令
+    ├── Config/
+    │   ├── ConfigStore.cs          # 设置读取
+    │   ├── SeedReviewSettings.cs   # 设置数据模型
+    │   └── SettingsPage.cs         # RitsuLib 设置页
+    ├── Models/
+    │   └── ReviewModels.cs         # 复盘/记录 JSON 模型
+    ├── Patches/
+    │   └── GamePatches.cs          # 全部 Harmony 补丁
+    ├── Records/
+    │   ├── RecordStore.cs          # 详细记录磁盘存储
+    │   └── RunRecorder.cs          # 正常对局自动记录
+    ├── Review/
+    │   ├── PlanBuilder.cs          # 历史记录/详细记录 -> 复盘计划
+    │   ├── ReviewRuntime.cs        # 当前复盘运行状态
+    │   ├── ReviewStarter.cs        # 启动复盘对局
+    │   ├── RewardOverrides.cs      # 奖励覆写
+    │   ├── RngOverrides.cs         # 随机数覆写
+    │   └── ReviewLog.cs            # 复盘日志
+    └── UI/
+        ├── HistoryPicker.cs        # 存档 1/2/3 历史选择器
+        ├── RecordPicker.cs         # 详细记录浏览器
+        ├── ImportDialog.cs         # 导入/导出文件对话框
+        ├── WindowKit.cs            # Godot 窗口辅助
+        └── UiHelpers.cs            # 关闭 RitsuLib 设置工作区（弹出子菜单栈）
+```
+
+---
+
+## 3. 模块职责
+
+### 3.1 `ModEntry`
+
+- 创建 RitsuLib 日志器。
+- 注册当前程序集，供 RitsuLib 发现。
+- 注册全局设置数据 `settings`。
+- 注册 RunSavedData 槽位 `review`。
+- 注册 RitsuLib 设置页。
+- 执行 `Harmony.PatchAll()`。
+
+### 3.2 `Review` 目录
+
+#### `PlanBuilder`
+
+把输入转换为 `ReviewPlan`：
+
+- `FromHistory(RunHistory, DetailedRunRecord?)`
+  - 如果存在详细记录，生成随机数覆写模式计划。
+  - 否则生成奖励序列覆写模式计划。
+- `FromDetailedRecord(DetailedRunRecord, RunHistory?)`
+  - 从导入的详细记录生成随机数覆写模式计划。
+- 负责：
+  - 卡牌奖励分组
+  - 药水奖励序列（含“未掉落”项）
+  - 商店已购买卡牌/药水
+  - 事件奖励表
+  - 可直接给奖励的遗物表
+  - 详细记录中的节点随机数序列
+
+#### `ReviewStarter`
+
+- 校验模式、是否已有对局等前置条件。
+- 处理历史记录 / 详细记录。
+- 构造 `Player`、`ActModel`、`ModifierModel`。
+- 调用 `NGame.Instance.StartNewSingleplayerRun(...)`。
+- 以 `isCustomGame: true` 启动对局。
+
+#### `ReviewRuntime`
+
+- 保存当前复盘计划 `Active.Plan`。
+- 保存待启动计划 `PendingPlan`。
+- 通过 RitsuLib `RunSavedData<ReviewRunState>` 持久化。
+- 提供房间键：
+
+```text
+{act}:{totalFloor}:{mapPointType}:{roomType}:{modelId}
+```
+
+- 提供奖励序号计算，保证存读档后不会重复消费序列。
+
+#### `RewardOverrides`
+
+奖励序列覆写模式的核心：
+
+- `ApplyCardReward(CardReward)`
+- `ApplyPotionReward(PotionReward)`
+- `ApplyPotionPresence(RewardsSet)`
+- `ApplyRelicReward(RelicReward)`
+- `ApplyMerchant(MerchantInventory)`
+
+关键原则：
+
+- 卡牌覆写发生在 `CardReward.Populate` 之后，原生成过程已经完成。
+- 战斗奖励记录会区分基础 3 张与遗物追加牌（`RewardGroup.AddedCards`）。
+- 覆写时以当前对局实际存在的遗物追加数量为准：没有对应遗物就去除原局追加牌，有则复用/补入。
+- 药水身份覆写发生在 `PotionReward.Populate` 之后。
+- 药水“有/无”通过 `RewardsSet.WithRewardsFromRoom` 后处理增删。
+- 卡牌覆写后按需重新执行 `Hook.TryModifyCardRewardOptions`，让升级蛋等修饰继续生效；是否会追加卡牌以当前奖励 `Populate()` 的结果为准，避免重复追加。
+- 记录每次覆写的前后值，写入 `ReviewLog`；卡牌覆写额外记录基础/附加候选数量与当前遗物。
+
+#### `RngOverrides`
+
+随机数覆写模式的核心：
+
+- `ApplyForRoom(RunState, AbstractRoom, bool restoring)`
+- `ApplyForRelic(RunState, Player, relicId)`
+
+只恢复以下随机流：
+
+- `PlayerRngType.Rewards`
+- `PlayerRngType.Shops`
+- `PlayerRngType.NonCombatGeneration`
+- `RunRngType.UpFront`
+- `RunRngType.UnknownMapPoint`
+- `RunRngType.Niche`
+- `RunRngType.TreasureRoomRelics`
+- 卡牌稀有度与药水掉率进度
+
+不会恢复：
+
+- 洗牌
+- 战斗抽牌
+- 战斗卡牌生成
+- 战斗药水生成
+- 战斗目标选择
+- 战斗能量费用
+- 怪物 AI
+
+这样可以保证奖励相关随机数被复现，同时不破坏战斗内随机性。
+
+#### `ReviewLog`
+
+- `Start(plan, history, sourceJson)`：写 `review-start.json`。
+- `Floor(run, room)`：追加 `floors.jsonl`。
+- `SaveRun(run, save)`：每次存档写 `save-XXX.json`。
+- `Override(...)`：记录覆写前后值。
+- `ExportLatestLogs(dir)`：把最近一局日志打包为 ZIP。
+- `ExportAllRecords(dir)`：把全部详细记录打包为 ZIP。
+
+### 3.3 `Records` 目录
+
+#### `RunRecorder`
+
+正常对局自动记录器：
+
+- `Start(RunState)`：新对局开始时创建记录。
+- `Resume(RunState)`：读档时按种子恢复未完成记录。
+- `EnterRoom(...)`：记录节点入口随机数、卡牌、遗物。
+- `CardReward(...)` / `PotionReward(...)` / `RelicReward(...)`：记录奖励。
+- `Merchant(...)`：记录商店库存。
+- `ChooseOption(...)`：记录事件选项。
+- `OnSave(...)`：每次存档持久化。
+- `Finish(...)`：对局结束时写入完整记录。
+
+#### `RecordStore`
+
+- 详细记录保存、读取、删除、导入。
+- 记录位置：
+
+```text
+%APPDATA%\SlayTheSpire2\SeedReview\records
+```
+
+- 通过 `StartTime + Seed + Id` 关联历史记录。
+- 保存新数据时清理同一 `Id` 的旧文件，避免 `StartTime` 修正后留下重复文件。
+
+### 3.4 `Patches` 目录
+
+全部补丁集中在 `GamePatches.cs`，便于审查。
+
+| # | 目标 | 类型 | 作用 |
+|---|------|------|------|
+| 1 | `RunManager.InitializeNewRun` | Postfix | 激活复盘、启动自动记录、订阅房间退出 |
+| 2 | `RunManager.InitializeSavedRun` | Postfix | 恢复复盘状态、恢复自动记录 |
+| 3 | `RunManager.EnterRoomInternal` | Prefix | 随机数覆写 / 记录节点 / 写楼层日志 |
+| 4 | `CardReward.Populate` | Postfix | 覆写或记录卡牌奖励 |
+| 5 | `PotionReward.Populate` | Postfix | 覆写或记录药水奖励 |
+| 6 | `RelicReward.Populate` | Postfix | 标记可直接给奖励的遗物 |
+| 7 | `RewardsSet.WithRewardsFromRoom` | Postfix | 增删战斗药水奖励 |
+| 8 | `MerchantInventory.Setup` | Postfix | 覆写或记录商店 |
+| 9 | `EventOption.Chosen` | Prefix | 记录玩家选择的事件选项 |
+| 10 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 持久化复盘状态、写存档日志、持久化详细记录 |
+| 11 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志 |
+| 12 | `RelicCmd.Obtain(RelicModel,Player,int)` | Prefix | 遗物获取前随机数覆写 / 记录遗物 |
+| 13 | `NRunHistory.DisplayRun` | Postfix | 历史记录页面添加“复盘此局”按钮 |
+
+---
+
+## 4. 核心数据模型
+
+所有模型位于 `Code/Models/ReviewModels.cs`，使用普通公共属性，便于 System.Text.Json / RitsuLib 序列化。
+
+### 4.1 卡牌与奖励
+
+- `CardRef`
+  - `Id`：完整 ModelId 字符串，如 `CARD.PARRY`
+  - `Upgrades`
+  - `EnchantmentId`
+  - `EnchantmentAmount`
+- `RewardGroup`
+  - 一组卡牌奖励
+  - `Cards`：基础候选（战斗奖励固定为 3 张）
+  - `AddedCards`：原局由遗物钩子追加的候选（如吃不完的糖附加的能力牌），复盘时按当前遗物状态保留或去除
+- `PotionSlot`
+  - `PotionId == null` 表示“未掉落药水”
+- `MerchantRewardRecord`
+  - 商店卡牌/药水库存
+
+### 4.2 随机数
+
+- `RngStateDto`
+  - 保存 `SerializableRng` 的 `counter / s0 / s1 / s2 / s3`
+- `RngSnapshot`
+  - 只保存奖励相关 RNG 流
+  - 保存卡牌稀有度和药水掉率进度
+- `RewardRngPolicy`
+  - 定义需要保存和恢复的 RNG 流白名单
+
+### 4.3 序列
+
+- `CardSequence`
+  - `Entries`：卡牌奖励组
+  - `Assignments`：房间键 -> 序列下标
+  - `Next`：下一次可取的下标
+- `PotionSequence`
+  - 与卡牌序列相同，但项可以为 null
+- `RngNodeSequence`
+  - 按普通/精英/Boss/商店分类的节点随机数序列
+- `EventRewardRecord`
+  - 按事件 ID + 选项键匹配
+- `RelicRewardRecord`
+  - 按遗物 ID 匹配
+
+### 4.4 复盘计划
+
+`ReviewPlan` 是对局启动时使用的完整计划，包含：
+
+- 模式：`VanillaRewards` / `DetailedRandom`
+- 种子、角色、进阶、模式、自定义标记
+- 幕列表
+- 修正项 JSON
+- 卡牌序列
+- 药水序列
+- 事件奖励表
+- 遗物奖励表
+- 详细随机数序列
+- 事件/遗物随机数节点
+- 序列分配进度
+
+`ReviewRunState` 是写入 RunSavedData 的外层对象：
+
+```csharp
+public sealed class ReviewRunState
+{
+    public bool Active { get; set; }
+    public ReviewPlan Plan { get; set; }
+    public bool Completed { get; set; }
+}
+```
+
+---
+
+## 5. 数据流
+
+### 5.1 从历史记录启动复盘
+
+```text
+历史记录页面 / 设置页 / 控制台
+        │
+        ▼
+HistoryPicker / ImportDialog / SeedReviewConsoleCmd
+        │
+        ▼
+ReviewStarter.StartFromHistory
+        │
+        ├── RecordStore.FindForHistory
+        ├── PlanBuilder.FromHistory
+        ├── ReviewLog.Start
+        └── ReviewRuntime.Pending(plan)
+        │
+        ▼
+NGame.StartNewSingleplayerRun(...)
+        │
+        ▼
+RunManager.SetUpNewSingleplayer
+        │
+        ▼
+RunManager.InitializeNewRun Postfix
+        │
+        ├── ReviewRuntime.Activate(run)
+        └── RunRecorder.Start(run)（复盘时跳过）
+```
+
+### 5.2 奖励序列覆写模式
+
+```text
+进入房间
+  │
+  ▼
+RewardsSet.WithRewardsFromRoom
+  │
+  ├── PotionPresence：按序列决定是否加入/移除药水奖励
+  │
+  ▼
+CardReward.Populate
+  │
+  └── ApplyCardReward：用序列中的基础卡牌替换 _cards
+        │
+        ├── 按当前 Populate() 结果决定保留/去除遗物追加牌
+        └── 必要时重新执行遗物卡牌修饰钩子
+
+PotionReward.Populate
+  │
+  └── ApplyPotionReward：替换 Potion
+
+MerchantInventory.Setup
+  │
+  └── ApplyMerchant：替换商店卡牌/药水
+```
+
+### 5.3 随机数覆写模式
+
+```text
+RunManager.EnterRoomInternal Prefix
+  │
+  ├── 战斗/精英/Boss/商店：取对应 RngNodeSequence 首项
+  ├── 事件：按事件 ID 取 EventRngNodes
+  └── 恢复 PlayerRng / RunRng / PlayerOdds
+        │
+        ▼
+房间内容自然生成
+
+RelicCmd.Obtain Prefix
+  │
+  └── 按遗物 ID 取 RelicRngNodes 并恢复随机数
+```
+
+### 5.4 自动记录
+
+```text
+InitializeNewRun / InitializeSavedRun
+  │
+  └── RunRecorder.Start / Resume
+
+EnterRoomInternal Prefix
+  │
+  └── RunRecorder.EnterRoom：快照随机数、卡牌、遗物
+
+CardReward.Populate / PotionReward.Populate / RelicCmd.Obtain
+  │
+  └── 记录奖励
+
+MerchantInventory.Setup
+  │
+  └── 记录商店库存
+
+RunSaveManager.SaveRun Postfix
+  │
+  └── RunRecorder.OnSave：写磁盘
+
+CreateRunHistoryEntry Postfix
+  │
+  └── RunRecorder.Finish：完成记录
+```
+
+---
+
+## 6. 存读档与序列状态
+
+### 6.1 复盘状态
+
+通过：
+
+```csharp
+RitsuLibFramework.GetRunSavedDataStore("SeedReview")
+    .Register<ReviewRunState>("review", ...)
+```
+
+写入对局存档。RitsuLib 会在 `RunManager.ToSave` 时捕获，在 `RunState.FromSerializable` 后恢复。
+
+### 6.2 序列分配键
+
+为避免读档后重复消费序列，所有奖励使用“分配键”定位：
+
+- 卡牌：`{roomKey}:card:{ordinal}`
+- 药水：`{roomKey}:potion:{ordinal}`
+- 商店卡牌：`{roomKey}:shop_card:{i}`
+- 商店药水：`{roomKey}:shop_potion:{i}`
+- 节点随机数：`{roomKey}`
+
+其中 `roomKey` 包含幕、总楼层、地图点类型、房间类型和模型 ID。
+
+同一个分配键再次出现时，直接返回已分配的序列项，不再推进 `Next`。
+
+---
+
+## 7. 日志结构
+
+### 7.1 `review-start.json`
+
+- `plan`：完整复盘计划
+- `history`：原版历史记录 JSON
+- `source_json`：导入时的原始 JSON
+
+### 7.2 `save-XXX.json`
+
+- 存档序号、时间、种子、幕、楼层
+- 当前房间类型和模型
+- 奖励相关随机数快照
+- 完整玩家 RNG / Run RNG / Odds
+- 当前卡牌、遗物、药水
+- 各奖励序列进度
+- 已发生的覆写记录（含 `Details` 结构化上下文，如卡牌基础/附加候选数量）
+
+### 7.3 `floors.jsonl`
+
+每个房间一行：
+
+- 幕、楼层
+- 地图点类型
+- 房间类型与模型
+- 随机数快照
+- 当前卡牌和遗物
+
+---
+
+## 8. 扩展点
+
+### 新增一个会直接给卡牌/药水的遗物
+
+1. 在 `PlanBuilder.TrackedRelicRewards` 加入遗物 ID。
+2. 确认遗物通过 `RelicCmd.Obtain` 获得；`RewardOverrides` 会启用对应奖励表。
+3. 如果遗物走特殊界面而不是 `CardReward` / `PotionReward`，需要额外补丁。
+
+### 新增需要记录的随机流
+
+1. 在 `RewardRngPolicy` 增加 `PlayerRngType` 或 `RunRngType`。
+2. 确认该随机流不影响战斗内随机性。
+3. 确认 `RngSnapshot.Capture` 和 `RngOverrides.Apply` 都会自动包含。
+
+### 新增日志字段
+
+1. 在 `ReviewLog.SaveRun` / `Floor` 的匿名对象中加入字段。
+2. 保持字段名稳定，方便后续分析脚本。
+
+### 新增奖励来源
+
+1. 找到该来源最终生成 `CardReward` / `PotionReward` 的位置。
+2. 如果是标准奖励，通常已经通过现有补丁覆盖。
+3. 如果是自定义 `Reward` 子类，需要新增 Postfix 并复用 `RewardOverrides` 的序列选择逻辑。
+
+---
+
+## 9. 已知限制
+
+- 原版历史记录会保存卡牌奖励的完整候选（含未选择项），但不会保存每张候选的来源；遗物追加牌只能结合数量、类型和 `was_picked` 推断。
+- 原版历史记录没有未选择事件选项信息；原版商店只保存已购买记录，没有完整库存。
+- 详细记录保存商店卡牌和药水库存；遗物货架当前只记录实际获得的遗物。
+- 事件未选择选项的奖励无法在不重新生成的情况下观测。
+- 水晶球占卜事件按要求不覆写。
+- 详细记录的自动恢复依赖同一 Mod 组合和游戏版本。

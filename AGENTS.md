@@ -1,0 +1,78 @@
+# AGENTS.md
+
+## 项目摘要
+
+SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 RitsuLib + Harmony。
+
+- 入口：`Code/ModEntry.cs`；模组声明：`SeedReview.json`；无 PCK/美术资源。
+- 两种复盘模式：
+  - `VanillaRewards`：用历史记录生成卡牌/药水序列，在奖励生成完成后覆写。
+  - `DetailedRandom`：使用本 Mod 的详细记录，在进房前恢复奖励相关随机数，让奖励自然生成。
+- 自动记录标准/恐惧单人（含自定义）对局的节点随机数、奖励、商店、事件信息。
+- 复盘状态通过 RitsuLib `RunSavedData` 写入对局存档（mod id `SeedReview`，key `review`）。
+- 详细记录与日志写到 `%APPDATA%\SlayTheSpire2\SeedReview\`。
+
+## 构建与部署
+
+- 构建前先关闭游戏，否则 `SeedReview.dll` 被占用：
+  `Get-Process SlayTheSpire2 -ErrorAction SilentlyContinue | Stop-Process -Force`
+- 构建：`dotnet build SeedReview.csproj -c Release`
+- 构建后自动复制 DLL + manifest 到 `<游戏目录>/mods/SeedReview/`。
+- RitsuLib 默认引用 Steam 创意工坊：
+  `<Steam>/steamapps/workshop/content/2868840/3747602295`
+  路径不同时传 `-p:RitsuWorkshopRoot=...`。
+- 游戏日志：`%APPDATA%\SlayTheSpire2\logs\godot.log`，过滤 `SeedReview` / `ERROR`。
+- 仓库没有自动测试或 CI，必须构建 + 游戏内手工验证。
+
+## 代码地图
+
+- `Code/Review/PlanBuilder.cs`：历史记录/详细记录 -> `ReviewPlan`，序列与奖励表在这里生成。
+- `Code/Review/RewardOverrides.cs`：奖励序列覆写；卡牌/药水/商店/遗物奖励逻辑集中在此。
+- `Code/Review/RngOverrides.cs`：随机数覆写；只允许恢复 `RewardRngPolicy` 白名单中的 RNG。
+- `Code/Review/ReviewRuntime.cs`：当前复盘状态、房间键、序列分配与持久化。
+- `Code/Review/ReviewStarter.cs`：校验并启动复盘对局（原始种子/角色/进阶/模式，`isCustomGame: true`）。
+- `Code/Records/RunRecorder.cs`：正常对局自动记录；`RecordStore.cs` 负责磁盘读写。
+- `Code/Patches/GamePatches.cs`：全部 Harmony 补丁，统一在这里找/加补丁。
+- `Code/UI/`：历史选择、记录浏览、导入导出、Godot 窗口辅助；`UiHelpers.cs` 负责关闭 RitsuLib 设置工作区（必须 `Pop` 子菜单栈，不能只 `Hide`）。
+- `docs/code-structure.md`、`docs/development.md`：详细架构与开发说明。
+- `docs/troubleshooting.md`、`docs/development-experience.md`：问题定位流程与开发经验。
+- `docs/bugfixes.md`：历史问题修复记录（现象、根因、方案、验证）。
+- `.opencode/skills/problem-diagnosis-and-fix/SKILL.md`：问题定位与修复 skill。
+
+## 关键约束（容易踩坑）
+
+- 奖励覆写必须发生在原奖励生成之后：
+  - 卡牌在 `CardReward.Populate` Postfix 中替换 `_cards`。
+  - 药水身份在 `PotionReward.Populate` Postfix 中替换 `Potion`。
+  - 药水有/无在 `RewardsSet.WithRewardsFromRoom` Postfix 中增删。
+  - 不要在覆写前额外消耗或回退 RNG。
+- 战斗卡牌奖励的基础候选固定为 3 张；历史记录中第 4 张通常是遗物钩子追加牌（如 `LASTING_CANDY`）。
+  - 计划用 `RewardGroup.Cards` 保存基础牌、`AddedCards` 保存遗物追加牌。
+  - 覆写时以当前 `Populate()` 实际生成的候选数量为准，去除/补入遗物追加牌；不要把所有 4 张都当基础牌。
+  - 已选追加牌会被历史记录写在首位，拆分时不能只看末尾。
+- 从 RitsuLib 设置页启动对局前必须调用 `UiHelpers.CloseRitsuSettingsOverlay()`；只 `Hide()` 子菜单会留下 `_fixedBackdrop` 黑屏遮罩。
+- 随机数覆写只恢复奖励相关随机流；**不要**恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi`。
+- 序列消费必须用分配键（`roomKey:kind:ordinal`）并持久化；读档后不能重复推进 `Next`。
+  每次覆写/推进后调用 `ReviewRuntime.Persist(run)`。
+- `ReviewLog.SaveRun` / `Override` 只在 `ReviewRuntime.IsActive` 时写日志；不要污染上一局复盘日志。
+- 水晶球占卜事件（`CRYSTAL_SPHERE`）按需求显式跳过，不覆写奖励或随机数。
+- 修改 `SeedReview.json` 的 `id` 会导致设置和已有复盘存档失配；不要改。
+- `ReviewPlan` / `DetailedRunRecord` 是持久化 JSON 模型：字段只增不删，改名要加兼容。
+
+## 开发技巧
+
+- 可以在 `tmp_scripts/` 目录创建 Python 脚本辅助开发和测试（解析 `godot.log`、读取 `current_run.save` 的 `_ritsulib` 数据、分析 `SeedReview/logs` 与 `records`、批量校验 JSON 等）。该目录用于临时工具，不要放运行时依赖。
+- 游戏内开发控制台命令：
+  - `seedreview latest`：用最新历史开始复盘
+  - `seedreview history`：打开历史选择器
+  - `seedreview record`：打开详细记录浏览器
+  - `seedreview export`：导出最近复盘日志到 `SeedReview/exports`
+- 可用 `sts2-modding` MCP 的 GodotExplorer 检查场景树；注意当前 `explorer_call_method` 实际只调用**无参数**方法。
+- 快速验证复盘：
+  - 开启复盘 → 控制台 `fight CULTISTS_NORMAL` 强制战斗 → `kill all` → 打开卡牌奖励。
+  - 对照 `review-start.json`：基础 3 张应与 `RewardGroup.Cards` 一致；`AddedCards` 只有在当前遗物会触发时才应出现。
+- 存档中的复盘状态：搜索 `current_run.save` 里的 `_ritsulib` → `SeedReview` → `review`。
+- 排障时先按 `docs/troubleshooting.md` 收集 `review-start.json`、`floors.jsonl`、`save-XXX.json` 和 `godot.log`。
+- 快速查看计划中的基础牌/遗物追加牌和原历史候选：
+  `python .opencode/skills/problem-diagnosis-and-fix/scripts/inspect_review_log.py "<复盘日志目录>"`。
+- 用户文档在 `README.md`，开发文档在 `docs/`；新增/修改行为时同步更新，并在 `docs/bugfixes.md` 记录修复。

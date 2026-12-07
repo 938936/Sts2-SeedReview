@@ -1,0 +1,505 @@
+using System.Text.Json.Serialization;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Runs.History;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Runs;
+
+namespace SeedReview.Models;
+
+public enum ReviewMode
+{
+    VanillaRewards = 0,
+    DetailedRandom = 1
+}
+
+public sealed class CardRef
+{
+    public string Id { get; set; } = "";
+    public int Upgrades { get; set; }
+    public string? EnchantmentId { get; set; }
+    public int EnchantmentAmount { get; set; }
+
+    public static CardRef From(SerializableCard card) => new()
+    {
+        Id = card.Id?.ToString() ?? "",
+        Upgrades = card.CurrentUpgradeLevel,
+        EnchantmentId = card.Enchantment?.Id?.ToString(),
+        EnchantmentAmount = card.Enchantment?.Amount ?? 0
+    };
+
+    public SerializableCard ToSerializable()
+    {
+        var result = new SerializableCard
+        {
+            Id = string.IsNullOrWhiteSpace(Id) ? ModelId.none : ModelId.Deserialize(Id),
+            CurrentUpgradeLevel = Math.Max(0, Upgrades)
+        };
+        if (!string.IsNullOrWhiteSpace(EnchantmentId))
+        {
+            result.Enchantment = new SerializableEnchantment
+            {
+                Id = ModelId.Deserialize(EnchantmentId),
+                Amount = EnchantmentAmount
+            };
+        }
+        return result;
+    }
+
+    public CardModel Create(Player player)
+    {
+        var run = (RunState)player.RunState;
+        var card = CardModel.FromSerializable(ToSerializable());
+        card.FloorAddedToDeck = null;
+        run.AddCard(card, player);
+        card.AfterCreated();
+        return card;
+    }
+}
+
+public sealed class RewardGroup
+{
+    /// <summary>
+    /// The vanilla card offer. For combat rewards this is always the base option list, without
+    /// extra cards appended by relic hooks such as Lasting Candy.
+    /// </summary>
+    public List<CardRef> Cards { get; set; } = new();
+
+    /// <summary>
+    /// Cards that were appended to the offer by relic hooks in the recorded run (for example the
+    /// Power card added by Lasting Candy). Kept separate so a replay only shows them when the
+    /// current run actually has the corresponding relic effect. Additive field: older plans leave
+    /// this empty and keep everything in <see cref="Cards"/>.
+    /// </summary>
+    public List<CardRef> AddedCards { get; set; } = new();
+
+    public RewardGroup Copy() => new()
+    {
+        Cards = Cards.ToList(),
+        AddedCards = AddedCards.ToList()
+    };
+}
+
+public sealed class PotionSlot
+{
+    public string? PotionId { get; set; }
+}
+
+public sealed class RngStateDto
+{
+    public int Counter { get; set; }
+    public ulong S0 { get; set; }
+    public ulong S1 { get; set; }
+    public ulong S2 { get; set; }
+    public ulong S3 { get; set; }
+
+    public static RngStateDto From(SerializableRng rng) => new()
+    {
+        Counter = rng.counter,
+        S0 = rng.state0,
+        S1 = rng.state1,
+        S2 = rng.state2,
+        S3 = rng.state3
+    };
+
+    public SerializableRng ToSerializable() => new()
+    {
+        counter = Counter,
+        state0 = S0,
+        state1 = S1,
+        state2 = S2,
+        state3 = S3
+    };
+}
+
+public sealed class RngSnapshot
+{
+    public List<string> PlayerRngKeys { get; set; } = new();
+    public List<RngStateDto> PlayerRngValues { get; set; } = new();
+    public List<string> RunRngKeys { get; set; } = new();
+    public List<RngStateDto> RunRngValues { get; set; } = new();
+    public float CardRarityOdds { get; set; }
+    public float PotionRewardOdds { get; set; }
+
+    public static RngSnapshot Capture(RunState run, Player player)
+    {
+        var snapshot = new RngSnapshot();
+        var playerRng = player.PlayerRng.ToSerializable();
+        foreach (var key in RewardRngPolicy.PlayerRngKeys)
+        {
+            if (playerRng.Rngs.TryGetValue(key, out var value))
+            {
+                snapshot.PlayerRngKeys.Add(key.ToString());
+                snapshot.PlayerRngValues.Add(RngStateDto.From(value));
+            }
+        }
+
+        var runRng = run.Rng.ToSerializable();
+        foreach (var key in RewardRngPolicy.RunRngKeys)
+        {
+            if (runRng.Rngs.TryGetValue(key, out var value))
+            {
+                snapshot.RunRngKeys.Add(key.ToString());
+                snapshot.RunRngValues.Add(RngStateDto.From(value));
+            }
+        }
+
+        var odds = player.PlayerOdds.ToSerializable();
+        snapshot.CardRarityOdds = odds.CardRarityOddsValue;
+        snapshot.PotionRewardOdds = odds.PotionRewardOddsValue;
+        return snapshot;
+    }
+}
+
+public static class RewardRngPolicy
+{
+    // Only RNG streams that influence out-of-combat rewards and shops are replayed.
+    // Combat shuffle / card generation / targeting streams are intentionally excluded.
+    public static readonly MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType[] PlayerRngKeys =
+    [
+        MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType.Rewards,
+        MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType.Shops,
+        MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType.NonCombatGeneration
+    ];
+
+    public static readonly MegaCrit.Sts2.Core.Entities.Rngs.RunRngType[] RunRngKeys =
+    [
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UpFront,
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UnknownMapPoint,
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.Niche,
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.TreasureRoomRelics
+    ];
+}
+
+public sealed class SequenceAssignment
+{
+    public string Key { get; set; } = "";
+    public int Index { get; set; }
+}
+
+public sealed class CardSequence
+{
+    public string Key { get; set; } = "";
+    public List<RewardGroup> Entries { get; set; } = new();
+    public List<SequenceAssignment> Assignments { get; set; } = new();
+    public int Next { get; set; }
+
+    public RewardGroup? Take(string assignmentKey)
+    {
+        if (Assignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Entries.Count ? Entries[existing.Index] : null;
+        if (Next >= Entries.Count)
+            return null;
+        var index = Next++;
+        Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
+        return Entries[index];
+    }
+
+    public CardSequence CopyForNewRun()
+    {
+        var copy = new CardSequence { Key = Key };
+        copy.Entries.AddRange(Entries.Select(e => e.Copy()));
+        return copy;
+    }
+}
+
+public sealed class PotionSequence
+{
+    public string Key { get; set; } = "";
+    public List<PotionSlot> Entries { get; set; } = new();
+    public List<SequenceAssignment> Assignments { get; set; } = new();
+    public int Next { get; set; }
+
+    public PotionSlot? Take(string assignmentKey, bool skipEmpty)
+    {
+        if (Assignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Entries.Count ? Entries[existing.Index] : null;
+        while (Next < Entries.Count)
+        {
+            var index = Next++;
+            var entry = Entries[index];
+            if (skipEmpty && string.IsNullOrWhiteSpace(entry.PotionId))
+                continue;
+            Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
+            return entry;
+        }
+        return null;
+    }
+
+    public PotionSequence CopyForNewRun()
+    {
+        var copy = new PotionSequence { Key = Key };
+        copy.Entries.AddRange(Entries.Select(e => new PotionSlot { PotionId = e.PotionId }));
+        return copy;
+    }
+}
+
+public sealed class RngNode
+{
+    public int Act { get; set; }
+    public int Floor { get; set; }
+    public string MapPointType { get; set; } = "";
+    public string RoomType { get; set; } = "";
+    public string? ModelId { get; set; }
+    public RngSnapshot Snapshot { get; set; } = new();
+}
+
+public sealed class RngNodeSequence
+{
+    public string Key { get; set; } = "";
+    public List<RngNode> Entries { get; set; } = new();
+    public List<SequenceAssignment> Assignments { get; set; } = new();
+    public int Next { get; set; }
+
+    public RngNode? Take(string assignmentKey)
+    {
+        if (Assignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Entries.Count ? Entries[existing.Index] : null;
+        if (Next >= Entries.Count)
+            return null;
+        var index = Next++;
+        Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
+        return Entries[index];
+    }
+
+    public RngNodeSequence CopyForNewRun()
+    {
+        var copy = new RngNodeSequence { Key = Key };
+        copy.Entries.AddRange(Entries.Select(e => new RngNode
+        {
+            Act = e.Act,
+            Floor = e.Floor,
+            MapPointType = e.MapPointType,
+            RoomType = e.RoomType,
+            ModelId = e.ModelId,
+            Snapshot = e.Snapshot
+        }));
+        return copy;
+    }
+}
+
+public sealed class EventRewardRecord
+{
+    public string EventId { get; set; } = "";
+    public string OptionKey { get; set; } = "";
+    public List<RewardGroup> CardGroups { get; set; } = new();
+    public List<PotionSlot> PotionSlots { get; set; } = new();
+    public List<string> Relics { get; set; } = new();
+    public int NextCard { get; set; }
+    public int NextPotion { get; set; }
+
+    public RewardGroup? TakeCardGroup()
+    {
+        if (NextCard >= CardGroups.Count)
+            return null;
+        return CardGroups[NextCard++];
+    }
+
+    public PotionSlot? TakePotion()
+    {
+        if (NextPotion >= PotionSlots.Count)
+            return null;
+        return PotionSlots[NextPotion++];
+    }
+
+    public EventRewardRecord CopyForNewRun() => new()
+    {
+        EventId = EventId,
+        OptionKey = OptionKey,
+        CardGroups = CardGroups.Select(g => g.Copy()).ToList(),
+        PotionSlots = PotionSlots.Select(p => new PotionSlot { PotionId = p.PotionId }).ToList(),
+        Relics = Relics.ToList()
+    };
+}
+
+public sealed class RelicRewardRecord
+{
+    public string RelicId { get; set; } = "";
+    public List<RewardGroup> CardGroups { get; set; } = new();
+    public List<PotionSlot> PotionSlots { get; set; } = new();
+    public int NextCard { get; set; }
+    public int NextPotion { get; set; }
+
+    public RewardGroup? TakeCardGroup()
+    {
+        if (NextCard >= CardGroups.Count)
+            return null;
+        return CardGroups[NextCard++];
+    }
+
+    public PotionSlot? TakePotion()
+    {
+        if (NextPotion >= PotionSlots.Count)
+            return null;
+        return PotionSlots[NextPotion++];
+    }
+
+    public RelicRewardRecord CopyForNewRun() => new()
+    {
+        RelicId = RelicId,
+        CardGroups = CardGroups.Select(g => g.Copy()).ToList(),
+        PotionSlots = PotionSlots.Select(p => new PotionSlot { PotionId = p.PotionId }).ToList()
+    };
+}
+
+public sealed class MerchantRewardRecord
+{
+    public List<CardRef> Cards { get; set; } = new();
+    public List<string> Potions { get; set; } = new();
+}
+
+public sealed class EventOptionRecord
+{
+    public string OptionKey { get; set; } = "";
+    public List<string> AllOptionKeys { get; set; } = new();
+    public bool WasChosen { get; set; }
+    public List<RewardGroup> CardGroups { get; set; } = new();
+    public List<PotionSlot> PotionSlots { get; set; } = new();
+}
+
+public sealed class DetailedNodeRecord
+{
+    public int Act { get; set; }
+    public int Floor { get; set; }
+    public string MapPointType { get; set; } = "";
+    public string RoomType { get; set; } = "";
+    public string? ModelId { get; set; }
+    public RngSnapshot Snapshot { get; set; } = new();
+    public List<CardRef> Deck { get; set; } = new();
+    public List<string> Relics { get; set; } = new();
+    public List<RewardGroup> CardRewards { get; set; } = new();
+    public List<PotionSlot> PotionRewards { get; set; } = new();
+    public List<string> RelicRewards { get; set; } = new();
+    public MerchantRewardRecord? Merchant { get; set; }
+    public List<EventOptionRecord> EventOptions { get; set; } = new();
+}
+
+public sealed class DetailedRunRecord
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Seed { get; set; } = "";
+    public string Character { get; set; } = "";
+    public int Ascension { get; set; }
+    public int GameMode { get; set; }
+    public bool IsCustom { get; set; }
+    public long StartTime { get; set; }
+    public long CreatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public string BuildId { get; set; } = "";
+    public bool Completed { get; set; }
+    public bool ExplicitlySaved { get; set; }
+    public List<string> Acts { get; set; } = new();
+    public List<string> ModifierJson { get; set; } = new();
+    public List<DetailedNodeRecord> Nodes { get; set; } = new();
+    public List<RngNode> EventRngNodes { get; set; } = new();
+    public List<RngNode> RelicRngNodes { get; set; } = new();
+}
+
+public sealed class ReviewPlan
+{
+    public int SchemaVersion { get; set; } = 1;
+    public ReviewMode Mode { get; set; } = ReviewMode.VanillaRewards;
+    public string SourceId { get; set; } = "";
+    public string Seed { get; set; } = "";
+    public string Character { get; set; } = "";
+    public int Ascension { get; set; }
+    public int GameMode { get; set; }
+    public bool IsCustom { get; set; }
+    public long StartTime { get; set; }
+    public string BuildId { get; set; } = "";
+    public long CreatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public List<string> Acts { get; set; } = new();
+    public List<string> ModifierJson { get; set; } = new();
+    public List<CardSequence> CardSequences { get; set; } = new();
+    public List<PotionSequence> PotionSequences { get; set; } = new();
+    public List<EventRewardRecord> Events { get; set; } = new();
+    public List<RelicRewardRecord> Relics { get; set; } = new();
+    public List<RngNodeSequence> RngSequences { get; set; } = new();
+    public List<RngNode> EventRngNodes { get; set; } = new();
+    public List<RngNode> RelicRngNodes { get; set; } = new();
+    public List<SequenceAssignment> EventRngAssignments { get; set; } = new();
+    public List<SequenceAssignment> RelicRngAssignments { get; set; } = new();
+    public int NextEventRng { get; set; }
+    public int NextRelicRng { get; set; }
+
+    public CardSequence? CardSequence(string key) =>
+        CardSequences.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    public PotionSequence? PotionSequence(string key) =>
+        PotionSequences.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    public RngNodeSequence? RngSequence(string key) =>
+        RngSequences.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    public EventRewardRecord? FindEvent(string eventId, string? optionKey) =>
+        Events.FirstOrDefault(e => e.EventId == eventId &&
+            (string.IsNullOrEmpty(optionKey) || e.OptionKey == optionKey));
+
+    public RelicRewardRecord? FindRelic(string relicId) =>
+        Relics.FirstOrDefault(r => r.RelicId == relicId);
+
+    public RngNode? TakeEventRng(string eventId, string key)
+    {
+        if (EventRngAssignments.FirstOrDefault(a => a.Key == key) is { } existing)
+            return existing.Index >= 0 && existing.Index < EventRngNodes.Count ? EventRngNodes[existing.Index] : null;
+        var used = EventRngAssignments.Select(a => a.Index).ToHashSet();
+        var index = -1;
+        for (var i = 0; i < EventRngNodes.Count; i++)
+        {
+            if (!used.Contains(i) && EventRngNodes[i].ModelId == eventId)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+            return null;
+        EventRngAssignments.Add(new SequenceAssignment { Key = key, Index = index });
+        return EventRngNodes[index];
+    }
+
+    public RngNode? TakeRelicRng(string relicId, string key)
+    {
+        if (RelicRngAssignments.FirstOrDefault(a => a.Key == key) is { } existing)
+            return existing.Index >= 0 && existing.Index < RelicRngNodes.Count ? RelicRngNodes[existing.Index] : null;
+        var used = RelicRngAssignments.Select(a => a.Index).ToHashSet();
+        var index = -1;
+        for (var i = 0; i < RelicRngNodes.Count; i++)
+        {
+            if (!used.Contains(i) && RelicRngNodes[i].ModelId == relicId)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+            return null;
+        RelicRngAssignments.Add(new SequenceAssignment { Key = key, Index = index });
+        return RelicRngNodes[index];
+    }
+
+    public ReviewPlan CloneForNewRun()
+    {
+        var copy = (ReviewPlan)MemberwiseClone();
+        copy.CardSequences = CardSequences.Select(s => s.CopyForNewRun()).ToList();
+        copy.PotionSequences = PotionSequences.Select(s => s.CopyForNewRun()).ToList();
+        copy.Events = Events.Select(e => e.CopyForNewRun()).ToList();
+        copy.Relics = Relics.Select(r => r.CopyForNewRun()).ToList();
+        copy.RngSequences = RngSequences.Select(s => s.CopyForNewRun()).ToList();
+        copy.EventRngNodes = EventRngNodes.ToList();
+        copy.RelicRngNodes = RelicRngNodes.ToList();
+        copy.EventRngAssignments = new();
+        copy.RelicRngAssignments = new();
+        copy.NextEventRng = 0;
+        copy.NextRelicRng = 0;
+        return copy;
+    }
+}
+
+public sealed class ReviewRunState
+{
+    public bool Active { get; set; }
+    public ReviewPlan Plan { get; set; } = new();
+    public bool Completed { get; set; }
+}

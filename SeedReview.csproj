@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Sts2PathDiscovery.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SeedReview</AssemblyName>
+    <RootNamespace>SeedReview</RootNamespace>
+    <Version>0.1.0</Version>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <CopyModOnBuild Condition="'$(CopyModOnBuild)' == ''">true</CopyModOnBuild>
+
+    <!-- RitsuLib shipped through the Steam Workshop. Override with -p:RitsuWorkshopRoot=... if needed. -->
+    <RitsuWorkshopRoot Condition="'$(RitsuWorkshopRoot)' == ''">$(SteamLibraryPath)/workshop/content/2868840/3747602295</RitsuWorkshopRoot>
+    <RitsuLibReferencesProps>$(RitsuWorkshopRoot)/RitsuLib.References.props</RitsuLibReferencesProps>
+    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == ''">0.114.0</RitsuLibReferenceTarget>
+    <ModOutputDir>$(ModsPath)/SeedReview</ModOutputDir>
+    <NoWarn>$(NoWarn);MSB3270;CS0436</NoWarn>
+  </PropertyGroup>
+
+  <Import Project="$(RitsuLibReferencesProps)" Condition="Exists('$(RitsuLibReferencesProps)')" />
+
+  <ItemGroup>
+    <Reference Include="sts2" HintPath="$(Sts2DataDir)/sts2.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(Sts2DataDir)/0Harmony.dll" Private="false" />
+    <Reference Include="GodotSharp" HintPath="$(Sts2DataDir)/GodotSharp.dll" Private="false" />
+    <Reference Include="SmartFormat" HintPath="$(Sts2DataDir)/SmartFormat.dll" Private="false" Condition="Exists('$(Sts2DataDir)/SmartFormat.dll')" />
+    <Reference Include="STS2-RitsuLib" HintPath="$(RitsuWorkshopRoot)/compat/$(RitsuLibReferenceTarget)/STS2-RitsuLib.dll" Private="false" Condition="!Exists('$(RitsuLibReferencesProps)')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="SeedReview.json" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Localization/**/*.json" />
+  </ItemGroup>
+
+  <Target Name="ValidateGameInstall" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(Sts2DataDir)/sts2.dll')" Text="找不到 $(Sts2DataDir)/sts2.dll。请检查 SteamLibraryPath / Sts2Path。" />
+    <Error Condition="!Exists('$(RitsuLibReferencesProps)') and !Exists('$(RitsuWorkshopRoot)/compat/$(RitsuLibReferenceTarget)/STS2-RitsuLib.dll')"
+           Text="找不到 RitsuLib 引用。请安装 RitsuLib 创意工坊物品，或设置 RitsuWorkshopRoot。" />
+  </Target>
+
+  <Target Name="CopySeedReviewToMods" AfterTargets="Build" Condition="'$(CopyModOnBuild)' == 'true'">
+    <MakeDir Directories="$(ModOutputDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModOutputDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/SeedReview.json" DestinationFolder="$(ModOutputDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

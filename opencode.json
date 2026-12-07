@@ -1,0 +1,38 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "skills": {
+    "paths": [
+      "../ai_modding_env/STS2-Agent/skills"
+    ]
+  },
+  "references": {
+    "sts2_src": {
+      "path": "../sts2_src",
+      "description": "Slay the Spire 2 decompiled C# source and Godot project used for mod development"
+    },
+    "sts2_modding_docs": {
+      "path": "../ai_modding_env/sts2-modding-mcp/docs",
+      "description": "STS2 Modding MCP tool, workflow and modding guide documentation"
+    }
+  },
+  "mcp": {
+    "sts2-modding": {
+      "type": "local",
+      "command": [
+        "cmd",
+        "/c",
+        "%USERPROFILE%\\Documents\\sts_mods\\ai_modding_env\\scripts\\launch-sts2-modding-mcp.cmd"
+      ],
+      "enabled": true
+    },
+    "sts2-agent": {
+      "type": "local",
+      "command": [
+        "cmd",
+        "/c",
+        "%USERPROFILE%\\Documents\\sts_mods\\ai_modding_env\\scripts\\launch-sts2-agent-mcp.cmd"
+      ],
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,92 @@
+using MegaCrit.Sts2.Core.Logging;
+using SeedReview.Records;
+using SeedReview.Review;
+using SeedReview.UI;
+using STS2RitsuLib;
+using STS2RitsuLib.Settings;
+using STS2RitsuLib.Utils.Persistence;
+
+namespace SeedReview.Config;
+
+internal static class SettingsPage
+{
+    internal static void Register(string modId)
+    {
+        try
+        {
+            RitsuLibFramework.RegisterModSettings(modId, page => page
+                .WithTitle(ModSettingsText.Literal("种子复盘"))
+                .WithModDisplayName(ModSettingsText.Literal("种子复盘 SeedReview"))
+                .WithDescription(ModSettingsText.Literal(
+                    "复盘历史对局：按原对局的卡牌/药水奖励序列或节点随机数覆写当前对局，避免因决策造成奖励偏差。"))
+                .AddSection("review", section => section
+                    .WithTitle(ModSettingsText.Literal("复盘入口"))
+                    .AddButton(
+                        "review_history",
+                        ModSettingsText.Literal("历史记录复盘"),
+                        ModSettingsText.Literal("选择历史对局"),
+                        () => HistoryPicker.Show((history, json) => ReviewStarter.StartFromHistory(history, json)),
+                        ModSettingsButtonTone.Accent,
+                        ModSettingsText.Literal("从存档 1/2/3 的历史记录中选择一局开始复盘。"))
+                    .AddButton(
+                        "review_import",
+                        ModSettingsText.Literal("导入记录复盘"),
+                        ModSettingsText.Literal("导入文件"),
+                        ImportDialog.Show,
+                        ModSettingsButtonTone.Normal,
+                        ModSettingsText.Literal("导入本 Mod 导出的对局记录（json / zip）或原版历史记录文件（.run）。"))
+                    .AddButton(
+                        "review_records",
+                        ModSettingsText.Literal("使用详细对局记录复盘"),
+                        ModSettingsText.Literal("查看记录"),
+                        () => RecordPicker.Show(ReviewStarter.StartFromRecord),
+                        ModSettingsButtonTone.Normal,
+                        ModSettingsText.Literal("查看、删除或使用本 Mod 持久化的详细对局记录。记录会覆写节点随机数。"))
+                    .AddParagraph(
+                        "review_note",
+                        ModSettingsText.Literal(
+                            "原版历史记录缺少未选择事件的奖励与节点随机数，因此只能使用奖励序列覆写；" +
+                            "本 Mod 记录的详细对局可以按节点覆写随机数，使自然生成的奖励与原局一致。")))
+                .AddSection("logs", section => section
+                    .WithTitle(ModSettingsText.Literal("日志与导出"))
+                    .AddButton(
+                        "export_logs",
+                        ModSettingsText.Literal("导出复盘日志"),
+                        ModSettingsText.Literal("导出 ZIP"),
+                        ExportDialogs.ExportLogs,
+                        ModSettingsButtonTone.Accent,
+                        ModSettingsText.Literal("将最近一局复盘日志打包导出到所选目录；没有日志时会提示不存在。"))
+                    .AddButton(
+                        "export_records",
+                        ModSettingsText.Literal("导出对局记录"),
+                        ModSettingsText.Literal("导出 ZIP"),
+                        ExportDialogs.ExportRecords,
+                        ModSettingsButtonTone.Normal,
+                        ModSettingsText.Literal("将本 Mod 保存的全部详细对局记录打包导出。"))
+                    .AddButton(
+                        "delete_records",
+                        ModSettingsText.Literal("删除全部对局记录"),
+                        ModSettingsText.Literal("删除"),
+                        () => WindowKit.ShowConfirm("删除全部记录", "确定删除全部详细对局记录？此操作不可撤销。",
+                            RecordStore.DeleteAll),
+                        ModSettingsButtonTone.Danger,
+                        ModSettingsText.Literal("删除本 Mod 持久化保存的所有详细对局记录。")))
+                .AddSection("options", section => section
+                    .WithTitle(ModSettingsText.Literal("选项"))
+                    .AddToggle(
+                        "auto_record",
+                        ModSettingsText.Literal("自动记录详细对局"),
+                        new ModSettingsValueBinding<SeedReviewSettings, bool>(
+                            modId,
+                            "settings",
+                            SaveScope.Global,
+                            s => s.AutoRecord,
+                            (s, value) => s.AutoRecord = value),
+                        ModSettingsText.Literal("开启标准或恐惧模式对局时自动记录节点随机数、奖励与事件信息。"))));
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to register settings page: {error}");
+        }
+    }
+}

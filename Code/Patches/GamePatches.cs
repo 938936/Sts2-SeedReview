@@ -1,0 +1,267 @@
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Events;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
+using MegaCrit.Sts2.Core.Platform;
+using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Managers;
+using MegaCrit.Sts2.Core.Saves.Runs;
+using SeedReview.Models;
+using SeedReview.Records;
+using SeedReview.Review;
+
+namespace SeedReview.Patches;
+
+[HarmonyPatch(typeof(RunManager), "InitializeNewRun")]
+internal static class InitializeNewRunPatch
+{
+    private static void Postfix()
+    {
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null)
+            return;
+        ReviewRuntime.Activate(run);
+        RunRecorder.Start(run);
+        SubscribeRoomExit();
+    }
+
+    private static void SubscribeRoomExit()
+    {
+        if (RunManager.Instance == null)
+            return;
+        RunManager.Instance.RoomExited -= RewardOverrides.ClearRelicReward;
+        RunManager.Instance.RoomExited += RewardOverrides.ClearRelicReward;
+    }
+}
+
+[HarmonyPatch(typeof(RunManager), "InitializeSavedRun")]
+internal static class InitializeSavedRunPatch
+{
+    private static void Postfix()
+    {
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null)
+            return;
+        ReviewRuntime.Restore(run);
+        RunRecorder.Resume(run);
+        if (RunManager.Instance != null)
+        {
+            RunManager.Instance.RoomExited -= RewardOverrides.ClearRelicReward;
+            RunManager.Instance.RoomExited += RewardOverrides.ClearRelicReward;
+        }
+    }
+}
+
+[HarmonyPatch(typeof(RunManager), "EnterRoomInternal")]
+internal static class EnterRoomPatch
+{
+    private static void Prefix(AbstractRoom room, bool isRestoringRoomStackBase)
+    {
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null)
+            return;
+        if (ReviewRuntime.IsActive)
+        {
+            RngOverrides.ApplyForRoom(run, room, isRestoringRoomStackBase);
+            if (!isRestoringRoomStackBase)
+                ReviewLog.Floor(run, room);
+        }
+        else
+        {
+            RunRecorder.EnterRoom(run, room, isRestoringRoomStackBase);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(CardReward), nameof(CardReward.Populate))]
+internal static class CardRewardPopulatePatch
+{
+    private static void Postfix(CardReward __instance)
+    {
+        if (ReviewRuntime.IsActive)
+        {
+            RewardOverrides.ApplyCardReward(__instance);
+            return;
+        }
+        if (!RunRecorder.Recording)
+            return;
+        var cards = RewardOverrides.CardsOf(__instance);
+        if (cards.Count == 0)
+            return;
+        RunRecorder.CardReward(new RewardGroup
+        {
+            Cards = cards.Select(c => CardRef.From(c.Card.ToSerializable())).ToList()
+        });
+    }
+}
+
+[HarmonyPatch(typeof(PotionReward), nameof(PotionReward.Populate))]
+internal static class PotionRewardPopulatePatch
+{
+    private static void Postfix(PotionReward __instance)
+    {
+        if (ReviewRuntime.IsActive)
+        {
+            RewardOverrides.ApplyPotionReward(__instance);
+            return;
+        }
+        if (!RunRecorder.Recording)
+            return;
+        var potion = RewardOverrides.PotionOf(__instance);
+        RunRecorder.PotionReward(new PotionSlot { PotionId = potion?.Id.ToString() });
+    }
+}
+
+[HarmonyPatch(typeof(RelicReward), nameof(RelicReward.Populate))]
+internal static class RelicRewardPopulatePatch
+{
+    private static void Postfix(RelicReward __instance)
+    {
+        if (ReviewRuntime.IsActive)
+            RewardOverrides.ApplyRelicReward(__instance);
+    }
+}
+
+[HarmonyPatch(typeof(RewardsSet), nameof(RewardsSet.WithRewardsFromRoom))]
+internal static class RewardsSetWithRewardsPatch
+{
+    private static void Postfix(RewardsSet __instance)
+    {
+        if (ReviewRuntime.IsActive)
+            RewardOverrides.ApplyPotionPresence(__instance);
+    }
+}
+
+[HarmonyPatch(typeof(MerchantInventory), nameof(MerchantInventory.Setup))]
+internal static class MerchantSetupPatch
+{
+    private static void Postfix(MerchantInventory __instance)
+    {
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null)
+            return;
+
+        if (ReviewRuntime.IsActive)
+        {
+            RewardOverrides.ApplyMerchant(__instance);
+            return;
+        }
+
+        if (!RunRecorder.Recording)
+            return;
+
+        var cards = __instance.CardEntries
+            .Select(e => e.CreationResult?.Card)
+            .OfType<CardModel>()
+            .Select(c => CardRef.From(c.ToSerializable()))
+            .ToList();
+        var potions = __instance.PotionEntries
+            .Select(e => e.Model?.Id.ToString())
+            .OfType<string>()
+            .ToList();
+        RunRecorder.Merchant(run, cards, potions);
+    }
+}
+
+[HarmonyPatch(typeof(EventOption), nameof(EventOption.Chosen))]
+internal static class EventOptionChosenPatch
+{
+    private static void Prefix(EventOption __instance)
+    {
+        if (!ReviewRuntime.IsActive)
+            RunRecorder.ChooseOption(__instance);
+    }
+}
+
+[HarmonyPatch(typeof(RunSaveManager), nameof(RunSaveManager.SaveRun), new[] { typeof(SerializableRun), typeof(bool) })]
+internal static class RunSavePatch
+{
+    private static void Postfix(SerializableRun save)
+    {
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null)
+            return;
+        ReviewRuntime.Persist(run);
+        ReviewLog.SaveRun(run, save);
+        RunRecorder.OnSave(run, save);
+    }
+}
+
+[HarmonyPatch(typeof(RunHistoryUtilities), nameof(RunHistoryUtilities.CreateRunHistoryEntry))]
+internal static class CreateRunHistoryPatch
+{
+    private static void Postfix(SerializableRun run, bool victory, bool isAbandoned)
+    {
+        var state = RunManager.Instance?.DebugOnlyGetState();
+        if (state == null)
+            return;
+        RunRecorder.Finish(state, run, victory, isAbandoned);
+        ReviewLog.SaveRun(state, run);
+        ReviewRuntime.Finish();
+    }
+}
+
+[HarmonyPatch(typeof(RelicCmd), nameof(RelicCmd.Obtain), new[] { typeof(RelicModel), typeof(Player), typeof(int) })]
+internal static class RelicObtainPatch
+{
+    private static void Prefix(RelicModel relic, Player player, int index)
+    {
+        var run = player.RunState as RunState;
+        if (run == null)
+            return;
+        var relicId = relic.Id.ToString();
+        if (ReviewRuntime.IsActive)
+        {
+            RngOverrides.ApplyForRelic(run, player, relicId);
+            if (ReviewRuntime.Plan is { Mode: ReviewMode.VanillaRewards } plan &&
+                plan.FindRelic(relicId) is { } record)
+                RewardOverrides.BeginRelicReward(record, relicId);
+        }
+        else if (RunRecorder.Recording)
+        {
+            RunRecorder.RelicReward(relicId, run, player);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(NRunHistory), "DisplayRun")]
+internal static class NRunHistoryDisplayPatch
+{
+    private static void Postfix(NRunHistory __instance, RunHistory history)
+    {
+        try
+        {
+            var old = __instance.GetNodeOrNull<Button>("SeedReviewReviewButton");
+            old?.QueueFree();
+
+            var button = new Button
+            {
+                Name = "SeedReviewReviewButton",
+                Text = "复盘此局",
+                CustomMinimumSize = new Vector2(150, 44)
+            };
+            button.AnchorLeft = 0.5f;
+            button.AnchorRight = 0.5f;
+            button.AnchorTop = 1f;
+            button.AnchorBottom = 1f;
+            button.OffsetLeft = -75;
+            button.OffsetRight = 75;
+            button.OffsetTop = -86;
+            button.OffsetBottom = -42;
+            button.Pressed += () => ReviewStarter.StartFromHistory(history);
+            __instance.AddChild(button);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: could not add history review button: {error.Message}");
+        }
+    }
+}
