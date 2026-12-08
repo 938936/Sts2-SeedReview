@@ -94,10 +94,13 @@ Slay the Spire 2/
 └── mods/
     └── SeedReview/
         ├── SeedReview.dll
-        └── SeedReview.json
+        ├── SeedReview.json
+        └── README.md      # 本说明文档
 ```
 
 4. 启动游戏。
+
+安装完成后，模组目录内会保留这份 `README.md` 作为使用说明；创意工坊订阅的版本同样会把它放在 `mods/SeedReview/` 下。
 
 RitsuLib 需要单独安装，`SeedReview.json` 中已声明依赖。
 
@@ -219,6 +222,8 @@ Windows 下通常位于：
 ---
 
 ## 开发文档
+
+以下文档只在源码仓库中提供，模组目录内的 `README.md` 不含这些文档。
 
 - [代码结构](docs/code-structure.md)
 - [构建与开发](docs/development.md)

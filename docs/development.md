@@ -103,7 +103,10 @@ dotnet build SeedReview.csproj -c Release
 ```text
 <游戏目录>/mods/SeedReview/SeedReview.dll
 <游戏目录>/mods/SeedReview/SeedReview.json
+<游戏目录>/mods/SeedReview/README.md
 ```
+
+`README.md` 是给玩家看的使用说明，会随构建和创意工坊发布一起分发。
 
 ### 3.2 不自动部署
 
@@ -115,6 +118,7 @@ dotnet build SeedReview.csproj -c Release -p:CopyModOnBuild=false
 
 - `bin/Release/net9.0/SeedReview.dll`
 - `SeedReview.json`
+- `README.md`
 
 到游戏 `mods/SeedReview/`。
 
@@ -365,9 +369,11 @@ dotnet build SeedReview.csproj -c Release
 ```text
 SeedReview/
 ├── SeedReview.dll
-└── SeedReview.json
+├── SeedReview.json
+└── README.md
 ```
 
+`README.md` 是给玩家看的使用说明，创意工坊 `content/` 中也要保留。
 本项目没有 PCK，因此不需要 `SeedReview.pck`。
 
 ### 8.3 版本检查
@@ -384,7 +390,7 @@ SeedReview/
 发布脚本：`upload/Upload-SeedReview.ps1`（`upload/` 被 git 忽略，首次使用需按 skill 重建工作区）。
 
 ```powershell
-# 构建 + 校验版本号 + 拷贝 DLL/JSON/封面 + 上传
+# 构建 + 校验版本号 + 拷贝 DLL/JSON/README + 上传
 powershell -ExecutionPolicy Bypass -File upload\Upload-SeedReview.ps1
 
 # 只构建和准备文件，不上传
@@ -396,8 +402,9 @@ powershell -ExecutionPolicy Bypass -File upload\Upload-SeedReview.ps1
 
 - 版本号不一致时脚本会直接失败；请先同步 `SeedReview.csproj` 与 `SeedReview.json`。
 - 封面来自仓库根目录 `image.png`，必须小于 1MB。
+- 用户说明来自仓库根目录 `README.md`，会拷贝进 `upload/SeedReview/content/` 一起上传。
 - 首次上传会生成 `upload/SeedReview/mod_id.txt`，之后上传都更新同一个物品；不要随意删除。
-- 默认上传为 `private`，确认工坊页面后再改可见性。
+- 当前上传配置为 `public`，上传后立即公开；如需先内部检查，可传 `-Visibility private`。
 - 完整流程、更新日志写法和失败排查见 `.opencode/skills/workshop-upload/SKILL.md`。
 
 ---

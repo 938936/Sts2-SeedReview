@@ -19,7 +19,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - 构建前先关闭游戏，否则 `SeedReview.dll` 被占用：
   `Get-Process SlayTheSpire2 -ErrorAction SilentlyContinue | Stop-Process -Force`
 - 构建：`dotnet build SeedReview.csproj -c Release`
-- 构建后自动复制 DLL + manifest 到 `<游戏目录>/mods/SeedReview/`。
+- 构建后自动复制 DLL + manifest + `README.md`（用户说明）到 `<游戏目录>/mods/SeedReview/`。
 - RitsuLib 默认引用 Steam 创意工坊：
   `<Steam>/steamapps/workshop/content/2868840/3747602295`
   路径不同时传 `-p:RitsuWorkshopRoot=...`。
