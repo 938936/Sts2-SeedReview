@@ -1,5 +1,4 @@
 ﻿/.idea/
 /bin/
 /obj/
-/upload/*
-!/upload/Upload-SeedReview.ps1
+/upload/
