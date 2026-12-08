@@ -9,68 +9,103 @@ namespace SeedReview.UI;
 
 internal static class RecordPicker
 {
+    private const int PageSize = 30;
+
     internal static void Show(Action<DetailedRunRecord> onReview)
     {
         var (window, content) = WindowKit.CreateListWindow("本 Mod 对局记录");
         WindowKit.AddLabel(content,
-            "这里显示本 Mod 持久化保存的详细对局记录（跨存档共享）。使用这些记录复盘时会覆写节点随机数。", 14);
+            $"这里显示本 Mod 持久化保存的详细对局记录（跨存档共享）。使用这些记录复盘时会覆写节点随机数。每页 {PageSize} 条。",
+            14);
 
         var scroll = WindowKit.AddScroll(content);
         var list = WindowKit.AddColumn(scroll);
 
-        Action refresh = null!;
-        refresh = () =>
+        var pager = new HBoxContainer();
+        pager.AddThemeConstantOverride("separation", 8);
+        content.AddChild(pager);
+
+        var prevButton = new Button
+        {
+            Text = "上一页",
+            CustomMinimumSize = new Vector2(96, 34),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin
+        };
+        pager.AddChild(prevButton);
+
+        var pageLabel = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        pageLabel.AddThemeFontSizeOverride("font_size", 14);
+        pager.AddChild(pageLabel);
+
+        var nextButton = new Button
+        {
+            Text = "下一页",
+            CustomMinimumSize = new Vector2(96, 34),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd
+        };
+        pager.AddChild(nextButton);
+
+        var records = RecordStore.LoadAll();
+        var page = 0;
+
+        void Refresh(int requestedPage)
         {
             foreach (var child in list.GetChildren())
                 child.QueueFree();
-            var records = RecordStore.LoadAll();
+
+            var pageCount = Math.Max(1, (records.Count + PageSize - 1) / PageSize);
+            page = Math.Clamp(requestedPage, 0, pageCount - 1);
+
+            prevButton.Disabled = page <= 0;
+            nextButton.Disabled = page >= pageCount - 1;
+            pageLabel.Text = records.Count == 0
+                ? "暂无记录"
+                : $"第 {page + 1} / {pageCount} 页（共 {records.Count} 条）";
+
             if (records.Count == 0)
             {
                 WindowKit.AddLabel(list, "暂无对局记录。", 15);
                 return;
             }
 
-            foreach (var record in records)
+            foreach (var record in records.Skip(page * PageSize).Take(PageSize))
             {
                 var row = new HBoxContainer();
                 row.AddThemeConstantOverride("separation", 8);
                 list.AddChild(row);
 
-                var info = new Button
-                {
-                    Text = Describe(record),
-                    SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-                    CustomMinimumSize = new Vector2(0, 42),
-                    Alignment = HorizontalAlignment.Left
-                };
-                info.Pressed += () =>
+                WindowKit.AddInfoBlock(row, Describe(record), 14);
+
+                WindowKit.AddActionButton(row, "复盘", () =>
                 {
                     window.QueueFree();
                     onReview(record);
-                };
-                row.AddChild(info);
+                });
 
-                WindowKit.AddButton(row, "复盘", () =>
+                WindowKit.AddActionButton(row, "导出", () =>
                 {
-                    window.QueueFree();
-                    ReviewStarter.StartFromRecord(record);
-                }, 42).SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+                    ExportDialogs.ExportRecord(record, window);
+                });
 
-                WindowKit.AddButton(row, "导出", () =>
-                {
-                    ExportDialogs.ExportRecord(record);
-                }, 42).SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
-
-                WindowKit.AddButton(row, "删除", () =>
+                WindowKit.AddActionButton(row, "删除", () =>
                 {
                     WindowKit.ShowConfirm("删除记录", $"确定删除种子 {record.Seed} 的记录？", () =>
                     {
                         RecordStore.Delete(record);
-                        refresh();
+                        records = RecordStore.LoadAll();
+                        Refresh(page);
                     });
-                }, 42).SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+                });
             }
-        };
+        }
+
+        prevButton.Pressed += () => Refresh(page - 1);
+        nextButton.Pressed += () => Refresh(page + 1);
 
         var footer = new HBoxContainer();
         footer.AddThemeConstantOverride("separation", 8);
@@ -81,12 +116,13 @@ internal static class RecordPicker
             WindowKit.ShowConfirm("删除全部记录", "确定删除本 Mod 保存的所有详细对局记录？此操作不可撤销。", () =>
             {
                 RecordStore.DeleteAll();
-                refresh();
+                records = RecordStore.LoadAll();
+                Refresh(0);
             });
         }, 38).SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
 
         WindowKit.AddButton(footer, "关闭", window.QueueFree, 38).SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        refresh();
+        Refresh(0);
     }
 
     private static string Describe(DetailedRunRecord record)

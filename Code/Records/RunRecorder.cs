@@ -213,15 +213,47 @@ internal static class RunRecorder
         }
     }
 
-    internal static void Merchant(RunState run, IReadOnlyList<CardRef> cards, IReadOnlyList<string> potions)
+    internal static void Merchant(RunState run, IReadOnlyList<CardRef> cards, IReadOnlyList<string> potions,
+        IReadOnlyList<string> relics)
     {
         if (!Recording || CurrentNode == null)
             return;
         CurrentNode.Merchant = new MerchantRewardRecord
         {
+            Act = CurrentNode.Act,
+            Floor = CurrentNode.Floor,
+            MapPointType = CurrentNode.MapPointType,
+            RoomType = CurrentNode.RoomType,
             Cards = cards.ToList(),
-            Potions = potions.ToList()
+            Potions = potions.ToList(),
+            Relics = relics.ToList(),
+            Restocks = CurrentNode.Merchant?.Restocks.ToList() ?? new()
         };
+    }
+
+    internal static void MerchantRestock(string kind, uint entryId, CardRef? card = null,
+        string? potionId = null, string? relicId = null)
+    {
+        if (!Recording || CurrentNode == null)
+            return;
+        CurrentNode.Merchant ??= new MerchantRewardRecord
+        {
+            Act = CurrentNode.Act,
+            Floor = CurrentNode.Floor,
+            MapPointType = CurrentNode.MapPointType,
+            RoomType = CurrentNode.RoomType
+        };
+        var ordinal = CurrentNode.Merchant.Restocks.Count(r =>
+            r.Kind == kind && r.EntryId == entryId);
+        CurrentNode.Merchant.Restocks.Add(new MerchantRestockRecord
+        {
+            Kind = kind,
+            EntryId = entryId,
+            Ordinal = ordinal,
+            Card = card,
+            PotionId = potionId,
+            RelicId = relicId
+        });
     }
 
     internal static void OnSave(RunState run, SerializableRun save)

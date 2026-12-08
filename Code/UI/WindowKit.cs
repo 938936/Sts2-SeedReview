@@ -77,6 +77,24 @@ internal static class WindowKit
         return button;
     }
 
+    /// <summary>
+    ///     Adds a fixed-size button for the right side of a list row. Unlike <see cref="AddButton"/>
+    ///     it does not expand, so it keeps its width while the row's information block fills the rest.
+    /// </summary>
+    internal static Button AddActionButton(Control parent, string text, Action onPressed, int width = 84,
+        int height = 42)
+    {
+        var button = new Button
+        {
+            Text = text,
+            CustomMinimumSize = new Vector2(width, height),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd
+        };
+        button.Pressed += onPressed;
+        parent.AddChild(button);
+        return button;
+    }
+
     internal static Label AddLabel(Control parent, string text, int fontSize = 14)
     {
         var label = new Label
@@ -87,6 +105,48 @@ internal static class WindowKit
         };
         label.AddThemeFontSizeOverride("font_size", fontSize);
         parent.AddChild(label);
+        return label;
+    }
+
+    /// <summary>
+    ///     Adds a fixed-left, wrapping information block that can live next to action buttons.
+    ///     <para>
+    ///         A plain <see cref="Button"/> whose text is long reports a minimum width equal to the
+    ///         full text, which pushes sibling buttons outside the window. A wrapping <see cref="Label"/>
+    ///         inside a panel only reports a tiny minimum width, so the row never grows past its
+    ///         container and the right-side action buttons always stay visible.
+    ///     </para>
+    /// </summary>
+    internal static Label AddInfoBlock(Control parent, string text, int fontSize = 14)
+    {
+        var panel = new PanelContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.Fill,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+
+        var margin = new MarginContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        margin.AddThemeConstantOverride("margin_left", 10);
+        margin.AddThemeConstantOverride("margin_top", 6);
+        margin.AddThemeConstantOverride("margin_right", 10);
+        margin.AddThemeConstantOverride("margin_bottom", 6);
+        panel.AddChild(margin);
+
+        var label = new Label
+        {
+            Text = text,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        label.AddThemeFontSizeOverride("font_size", fontSize);
+        margin.AddChild(label);
+
+        parent.AddChild(panel);
         return label;
     }
 

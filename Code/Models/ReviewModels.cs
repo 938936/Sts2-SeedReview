@@ -345,8 +345,56 @@ public sealed class RelicRewardRecord
 
 public sealed class MerchantRewardRecord
 {
+    public int Act { get; set; }
+    public int Floor { get; set; }
+    public string MapPointType { get; set; } = "";
+    public string RoomType { get; set; } = "";
+    /// <summary>
+    /// True when the recorded run's shop stock cannot be trusted (for example a vanilla history
+    /// shop after The Courier or Orrery). The replay consumes the entry but leaves the shop alone.
+    /// </summary>
+    public bool Skip { get; set; }
     public List<CardRef> Cards { get; set; } = new();
     public List<string> Potions { get; set; } = new();
+    public List<string> Relics { get; set; } = new();
+    public List<MerchantRestockRecord> Restocks { get; set; } = new();
+
+    public MerchantRewardRecord Copy() => new()
+    {
+        Act = Act,
+        Floor = Floor,
+        MapPointType = MapPointType,
+        RoomType = RoomType,
+        Skip = Skip,
+        Cards = Cards.ToList(),
+        Potions = Potions.ToList(),
+        Relics = Relics.ToList(),
+        Restocks = Restocks.Select(r => r.Copy()).ToList()
+    };
+}
+
+/// <summary>
+/// One post-purchase restock (The Courier). <see cref="EntryId"/> identifies the shop slot, so a
+/// replay can reproduce it even when the player buys items in a different order.
+/// </summary>
+public sealed class MerchantRestockRecord
+{
+    public string Kind { get; set; } = "";
+    public uint EntryId { get; set; }
+    public int Ordinal { get; set; }
+    public CardRef? Card { get; set; }
+    public string? PotionId { get; set; }
+    public string? RelicId { get; set; }
+
+    public MerchantRestockRecord Copy() => new()
+    {
+        Kind = Kind,
+        EntryId = EntryId,
+        Ordinal = Ordinal,
+        Card = Card,
+        PotionId = PotionId,
+        RelicId = RelicId
+    };
 }
 
 public sealed class EventOptionRecord
@@ -429,6 +477,16 @@ public sealed class ReviewPlan
     public List<PotionSequence> PotionSequences { get; set; } = new();
     public List<EventRewardRecord> Events { get; set; } = new();
     public List<RelicRewardRecord> Relics { get; set; } = new();
+    /// <summary>
+    /// Initial shop stock in visit order. Only used by <see cref="ReviewMode.VanillaRewards"/>.
+    /// Entries are consumed by shop ordinal so a different route still maps the first shop to the
+    /// first recorded shop. <see cref="MerchantRewardRecord.Skip"/> entries occupy a slot without
+    /// overriding the shop.
+    /// </summary>
+    public List<MerchantRewardRecord> Merchants { get; set; } = new();
+    public List<SequenceAssignment> MerchantAssignments { get; set; } = new();
+    public int NextMerchant { get; set; }
+    public List<SequenceAssignment> MerchantRestockAssignments { get; set; } = new();
     public List<RngNodeSequence> RngSequences { get; set; } = new();
     public List<RngNode> EventRngNodes { get; set; } = new();
     public List<RngNode> RelicRngNodes { get; set; } = new();
@@ -452,6 +510,23 @@ public sealed class ReviewPlan
 
     public RelicRewardRecord? FindRelic(string relicId) =>
         Relics.FirstOrDefault(r => r.RelicId == relicId);
+
+    public MerchantRewardRecord? TakeMerchant(string assignmentKey)
+    {
+        if (MerchantAssignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Merchants.Count ? Merchants[existing.Index] : null;
+        if (NextMerchant >= Merchants.Count)
+            return null;
+        var index = NextMerchant++;
+        MerchantAssignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
+        return Merchants[index];
+    }
+
+    public MerchantRewardRecord? SelectedMerchant(string assignmentKey) =>
+        MerchantAssignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing &&
+        existing.Index >= 0 && existing.Index < Merchants.Count
+            ? Merchants[existing.Index]
+            : null;
 
     public RngNode? TakeEventRng(string eventId, string key)
     {
@@ -500,6 +575,10 @@ public sealed class ReviewPlan
         copy.PotionSequences = PotionSequences.Select(s => s.CopyForNewRun()).ToList();
         copy.Events = Events.Select(e => e.CopyForNewRun()).ToList();
         copy.Relics = Relics.Select(r => r.CopyForNewRun()).ToList();
+        copy.Merchants = Merchants.Select(m => m.Copy()).ToList();
+        copy.MerchantAssignments = new();
+        copy.NextMerchant = 0;
+        copy.MerchantRestockAssignments = new();
         copy.RngSequences = RngSequences.Select(s => s.CopyForNewRun()).ToList();
         copy.EventRngNodes = EventRngNodes.ToList();
         copy.RelicRngNodes = RelicRngNodes.ToList();

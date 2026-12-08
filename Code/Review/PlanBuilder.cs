@@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.CardPools;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
@@ -80,6 +81,10 @@ internal static class PlanBuilder
             return plan;
 
         var globalFloor = 0;
+        // Vanilla history does not record a relic timeline, so rebuild it from picked relic
+        // choices and shop purchases. Shops entered after The Courier or Orrery are not safe to
+        // override: their history entries mix restocks / extra card rewards with the shop stock.
+        var heldRelics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var act = 0; act < history.MapPointHistory.Count; act++)
         {
             foreach (var point in history.MapPointHistory[act])
@@ -93,25 +98,23 @@ internal static class PlanBuilder
                 var roomType = point.Rooms.LastOrDefault()?.RoomType ?? RoomType.Unassigned;
                 var category = CategoryOf(point.MapPointType, roomType);
                 if (category == null)
+                {
+                    RememberRelics(heldRelics, stats);
                     continue;
+                }
 
                 var modelId = point.Rooms.LastOrDefault()?.ModelId?.ToString();
 
                 if (category == "Shop")
                 {
-                    var cardSequence = plan.CardSequence("Shop")!;
-                    foreach (var card in stats.BoughtColorless)
-                    {
-                        cardSequence.Entries.Add(new RewardGroup
-                        {
-                            Cards = [new CardRef { Id = card.ToString() }]
-                        });
-                    }
-
-                    var potionSequence = plan.PotionSequence("Shop")!;
-                    potionSequence.Entries.AddRange(stats.BoughtPotions
-                        .Where(p => p != ModelId.none)
-                        .Select(p => new PotionSlot { PotionId = p.ToString() }));
+                    var acquired = stats.BoughtRelics
+                        .Select(r => r.ToString())
+                        .Concat(stats.RelicChoices.Where(c => c.wasPicked).Select(c => c.choice.ToString()));
+                    var unsafeShop = heldRelics.Contains("THE_COURIER") ||
+                                     heldRelics.Contains("ORRERY") ||
+                                     acquired.Any(IsShopSensitiveRelic);
+                    plan.Merchants.Add(BuildHistoryMerchant(stats, act + 1, globalFloor,
+                        point.MapPointType.ToString(), roomType.ToString(), unsafeShop));
                 }
                 else
                 {
@@ -141,6 +144,7 @@ internal static class PlanBuilder
                 }
 
                 AddRelicRecords(plan, stats);
+                RememberRelics(heldRelics, stats);
             }
         }
 
@@ -213,7 +217,7 @@ internal static class PlanBuilder
         // Older or partially written records may not contain any reward table at all. In that case
         // leave the sequences empty so the review falls back to the previous RNG-only behaviour.
         var hasRecordedRewards = record.Nodes.Any(n =>
-            n.CardRewards.Count > 0 || n.PotionRewards.Count > 0 ||
+            n.CardRewards.Count > 0 || n.PotionRewards.Count > 0 || n.Merchant != null ||
             n.EventOptions.Any(o => o.WasChosen && (o.CardGroups.Count > 0 || o.PotionSlots.Count > 0)));
         if (!hasRecordedRewards)
             return;
@@ -223,22 +227,70 @@ internal static class PlanBuilder
             var category = CategoryOf(node.MapPointType, node.RoomType);
             if (category != null)
             {
-                var cardSequence = plan.CardSequence(category);
-                if (cardSequence != null)
+                if (category == "Shop")
                 {
-                    if (node.CardRewards.Count == 0)
-                        cardSequence.Entries.Add(new RewardGroup());
+                    // Shops do not produce card/potion rewards through RewardGroup. Their initial
+                    // stock is recorded separately at MerchantInventory.Setup so it can be
+                    // replayed without pretending that restocks after a purchase are rewards.
+                    if (node.Merchant is { } merchant)
+                    {
+                        var copy = merchant.Copy();
+                        copy.Act = node.Act;
+                        copy.Floor = node.Floor;
+                        copy.MapPointType = node.MapPointType;
+                        copy.RoomType = node.RoomType;
+                        copy.Skip = copy.Cards.Count == 0 && copy.Potions.Count == 0 &&
+                                    copy.Relics.Count == 0;
+                        plan.Merchants.Add(copy);
+                    }
                     else
-                        cardSequence.Entries.AddRange(node.CardRewards.Select(CloneGroup));
-                }
+                    {
+                        // Keep the visit slot so later shops stay aligned even for older records
+                        // that did not save merchant stock.
+                        plan.Merchants.Add(new MerchantRewardRecord
+                        {
+                            Act = node.Act,
+                            Floor = node.Floor,
+                            MapPointType = node.MapPointType,
+                            RoomType = node.RoomType,
+                            Skip = true
+                        });
+                    }
 
-                var potionSequence = plan.PotionSequence(category);
-                if (potionSequence != null)
+                    // Orrery adds five normal CardRewards while the player is in the shop. They
+                    // are recorded on this node, separate from Merchant stock, and replayed as
+                    // the relic's own reward table.
+                    var orreryId = node.RelicRewards.FirstOrDefault(r => RelicName(r) == "ORRERY");
+                    if (orreryId != null && node.CardRewards.Count > 0)
+                    {
+                        var relic = plan.FindRelic(orreryId);
+                        if (relic == null)
+                        {
+                            relic = new RelicRewardRecord { RelicId = orreryId };
+                            plan.Relics.Add(relic);
+                        }
+                        relic.CardGroups.AddRange(node.CardRewards.Select(CloneGroup));
+                    }
+                }
+                else
                 {
-                    if (node.PotionRewards.Count == 0)
-                        potionSequence.Entries.Add(new PotionSlot());
-                    else
-                        potionSequence.Entries.AddRange(node.PotionRewards.Select(ClonePotion));
+                    var cardSequence = plan.CardSequence(category);
+                    if (cardSequence != null)
+                    {
+                        if (node.CardRewards.Count == 0)
+                            cardSequence.Entries.Add(new RewardGroup());
+                        else
+                            cardSequence.Entries.AddRange(node.CardRewards.Select(CloneGroup));
+                    }
+
+                    var potionSequence = plan.PotionSequence(category);
+                    if (potionSequence != null)
+                    {
+                        if (node.PotionRewards.Count == 0)
+                            potionSequence.Entries.Add(new PotionSlot());
+                        else
+                            potionSequence.Entries.AddRange(node.PotionRewards.Select(ClonePotion));
+                    }
                 }
             }
 
@@ -319,6 +371,106 @@ internal static class PlanBuilder
             Enum.TryParse<RoomType>(roomType, out var room))
             return CategoryOf(point, room);
         return null;
+    }
+
+    private static readonly string[] ShopSensitiveRelics = ["THE_COURIER", "ORRERY"];
+
+    private static string RelicName(string id) => id.Split('.')[^1];
+
+    private static bool IsShopSensitiveRelic(string id) => ShopSensitiveRelics.Contains(RelicName(id));
+
+    private static void RememberRelics(HashSet<string> heldRelics, PlayerMapPointHistoryEntry stats)
+    {
+        foreach (var relic in stats.RelicChoices.Where(c => c.wasPicked))
+            heldRelics.Add(RelicName(relic.choice.ToString()));
+        foreach (var relic in stats.BoughtRelics)
+            heldRelics.Add(RelicName(relic.ToString()));
+    }
+
+    /// <summary>
+    /// Rebuilds a vanilla history shop from the "obtained" and "skipped" records on the shop node.
+    /// This is only safe when the run had neither The Courier (which restocks purchased slots) nor
+    /// Orrery (which injects extra card rewards into the same node).
+    /// </summary>
+    private static MerchantRewardRecord BuildHistoryMerchant(PlayerMapPointHistoryEntry stats,
+        int act, int floor, string pointType, string roomType, bool skip)
+    {
+        var record = new MerchantRewardRecord
+        {
+            Act = act,
+            Floor = floor,
+            MapPointType = pointType,
+            RoomType = roomType,
+            Skip = skip
+        };
+        if (skip)
+        {
+            Log.Info($"SeedReview: history shop at act={act} floor={floor} skipped " +
+                     "(Courier/Orrery makes the recorded stock ambiguous).");
+            return record;
+        }
+
+        // Remaining stock is recorded as unpicked choices; purchases are recorded in the
+        // acquired lists. Together they reconstruct the initial multiset, but not slot order.
+        var cards = stats.CardChoices.Select(c => c.Card)
+            .Concat(stats.CardsGained)
+            .ToList();
+        var colorless = cards.Where(IsColorlessCard)
+            .OrderBy(ColorlessRarityOrder)
+            .ToList();
+        var character = cards.Where(c => !IsColorlessCard(c)).ToList();
+        // Unlike shop cards, purchased potions/relics are recorded in the choice lists with
+        // was_picked=true (PotionCmd/RelicCmd add them), while remaining stock is added with
+        // was_picked=false on shop exit. Combining the lists therefore already gives the
+        // complete initial stock; BoughtPotions/BoughtRelics would duplicate purchases.
+        var potions = stats.PotionChoices
+            .Where(c => c.choice != ModelId.none)
+            .Select(c => c.choice.ToString())
+            .ToList();
+        var relics = stats.RelicChoices
+            .Where(c => c.choice != ModelId.none)
+            .Select(c => c.choice.ToString())
+            .ToList();
+
+        if (character.Count != 5 || colorless.Count != 2 || potions.Count != 3 || relics.Count != 3)
+        {
+            Log.Info($"SeedReview: history shop at act={act} floor={floor} could not be rebuilt " +
+                     $"cards={character.Count}+{colorless.Count} potions={potions.Count} relics={relics.Count}.");
+            record.Skip = true;
+            return record;
+        }
+
+        record.Cards = character.Concat(colorless).Select(CardRef.From).ToList();
+        record.Potions = potions;
+        record.Relics = relics;
+        return record;
+    }
+
+    private static bool IsColorlessCard(SerializableCard card)
+    {
+        try
+        {
+            return card.Id != null &&
+                   ModelDb.GetByIdOrNull<CardModel>(card.Id)?.Pool is ColorlessCardPool;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static int ColorlessRarityOrder(SerializableCard card)
+    {
+        try
+        {
+            return card.Id != null
+                ? (int)(ModelDb.GetByIdOrNull<CardModel>(card.Id)?.Rarity ?? CardRarity.Uncommon)
+                : (int)CardRarity.Uncommon;
+        }
+        catch
+        {
+            return (int)CardRarity.Uncommon;
+        }
     }
 
     private static List<RewardGroup> ExtractCardGroups(PlayerMapPointHistoryEntry stats, int expectedBase = 0)

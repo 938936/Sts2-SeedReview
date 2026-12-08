@@ -114,30 +114,108 @@ internal static class ExportDialogs
         });
     }
 
-    internal static void ExportRecord(DetailedRunRecord record)
+    internal static void ExportRecord(DetailedRunRecord record, Window? ownerWindow = null)
     {
         var tree = Engine.GetMainLoop() as SceneTree;
         if (tree?.Root == null)
             return;
         var exports = Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "exports");
         Directory.CreateDirectory(exports);
-        RitsuFileDialog.Show(tree.Root, new RitsuFileDialogOptions
+        HideOwnerWindow(ownerWindow);
+        try
         {
-            Title = "导出对局记录",
-            Mode = FileDialog.FileModeEnum.SaveFile,
-            StateKey = "SeedReview.export.record",
-            InitialDirectory = exports,
-            InitialFile = $"{record.StartTime}_{record.Seed}_{record.Id}.json",
-            Filters = ["*.json;SeedReview 记录"]
-        }, paths =>
+            RitsuFileDialog.Show(tree.Root, new RitsuFileDialogOptions
+            {
+                Title = "导出对局记录",
+                Mode = FileDialog.FileModeEnum.SaveFile,
+                StateKey = "SeedReview.export.record",
+                InitialDirectory = exports,
+                InitialFile = $"{record.StartTime}_{record.Seed}_{record.Id}.json",
+                Filters = ["*.json;SeedReview 记录"]
+            }, paths =>
+            {
+                // The list window was hidden while the picker is open because embedded Windows are
+                // drawn above every CanvasLayer. Restore it as soon as the picker closes.
+                RestoreOwnerWindow(ownerWindow);
+                if (paths.Count == 0)
+                    return;
+                if (RecordStore.Export(record, paths[0]))
+                    RitsuToastService.ShowInfo("对局记录已导出。", "种子复盘");
+                else
+                    RitsuToastService.ShowError("导出对局记录失败。", "种子复盘");
+            }, () => RestoreOwnerWindow(ownerWindow));
+        }
+        catch
         {
-            if (paths.Count == 0)
-                return;
-            if (RecordStore.Export(record, paths[0]))
-                RitsuToastService.ShowInfo("对局记录已导出。", "种子复盘");
-            else
-                RitsuToastService.ShowError("导出对局记录失败。", "种子复盘");
-        });
+            RestoreOwnerWindow(ownerWindow);
+            throw;
+        }
+    }
+
+    /// <summary>
+    ///     Exports the original game history entry verbatim so another player can import it via
+    ///     <see cref="ImportDialog"/>. Keeping the raw JSON means the exported file is byte-for-byte
+    ///     the same history record the game saved.
+    /// </summary>
+    internal static void ExportHistory(RunHistory history, string rawJson, Window? ownerWindow = null)
+    {
+        var tree = Engine.GetMainLoop() as SceneTree;
+        if (tree?.Root == null)
+            return;
+        var exports = Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "exports");
+        Directory.CreateDirectory(exports);
+        HideOwnerWindow(ownerWindow);
+        try
+        {
+            RitsuFileDialog.Show(tree.Root, new RitsuFileDialogOptions
+            {
+                Title = "导出原版历史记录",
+                Mode = FileDialog.FileModeEnum.SaveFile,
+                StateKey = "SeedReview.export.history",
+                InitialDirectory = exports,
+                InitialFile = $"{history.StartTime}_{history.Seed}.run",
+                Filters = ["*.run;原版历史记录", "*.json;JSON"]
+            }, paths =>
+            {
+                RestoreOwnerWindow(ownerWindow);
+                if (paths.Count == 0)
+                    return;
+                try
+                {
+                    var path = paths[0];
+                    if (!path.EndsWith(".run", StringComparison.OrdinalIgnoreCase) &&
+                        !path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                        path += ".run";
+                    var directory = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrWhiteSpace(directory))
+                        Directory.CreateDirectory(directory);
+                    File.WriteAllText(path, rawJson);
+                    RitsuToastService.ShowInfo("原版历史记录已导出。", "种子复盘");
+                }
+                catch (Exception error)
+                {
+                    Log.Error($"SeedReview: failed to export history: {error}");
+                    RitsuToastService.ShowError($"导出历史记录失败：{error.Message}", "种子复盘");
+                }
+            }, () => RestoreOwnerWindow(ownerWindow));
+        }
+        catch
+        {
+            RestoreOwnerWindow(ownerWindow);
+            throw;
+        }
+    }
+
+    private static void HideOwnerWindow(Window? ownerWindow)
+    {
+        if (ownerWindow != null && GodotObject.IsInstanceValid(ownerWindow))
+            ownerWindow.Visible = false;
+    }
+
+    private static void RestoreOwnerWindow(Window? ownerWindow)
+    {
+        if (ownerWindow != null && GodotObject.IsInstanceValid(ownerWindow))
+            ownerWindow.Visible = true;
     }
 
     internal static void ExportRecords()

@@ -39,6 +39,10 @@ internal static class RewardOverrides
     private static readonly PropertyInfo MerchantPotionModelProperty =
         AccessTools.Property(typeof(MerchantPotionEntry), "Model")!;
 
+    private static readonly MethodInfo MerchantRelicSetModelMethod =
+        AccessTools.Method(typeof(MerchantRelicEntry), "SetModel", [typeof(RelicModel)]) ??
+        throw new MissingMethodException("MerchantRelicEntry.SetModel");
+
     private static readonly ConditionalWeakTable<PotionReward, string> PotionKeys = new();
 
     private static RelicRewardRecord? _activeRelicRecord;
@@ -343,10 +347,29 @@ internal static class RewardOverrides
         if (player?.RunState is not RunState run)
             return;
 
+        // FakeMerchant events also build a MerchantInventory. Only real shop rooms consume the
+        // recorded shop sequence.
+        if (run.CurrentRoom is not MerchantRoom)
+            return;
+
+        var roomKey = ReviewRuntime.RoomKey(run, run.CurrentRoom);
+        // Recorded shop stock is consumed in visit order, not by floor, because the review route
+        // may differ from the recorded route. Skip entries still occupy a slot.
+        if (plan.Merchants.Count > 0)
+        {
+            var merchant = plan.TakeMerchant(roomKey);
+            if (merchant != null && !merchant.Skip)
+                ApplyMerchantStock(inventory, merchant, player);
+            else if (merchant is { Skip: true })
+                Log.Info($"SeedReview: merchant override skipped act={merchant.Act} floor={merchant.Floor}.");
+            ReviewRuntime.Persist(run);
+            return;
+        }
+
+        // Backward compatibility for plans written before merchant stock was stored.
         var cardSequence = plan.CardSequence("Shop");
         if (cardSequence != null && cardSequence.Entries.Count > 0)
         {
-            var roomKey = ReviewRuntime.RoomKey(run, run.CurrentRoom);
             var targets = inventory.ColorlessCardEntries.Concat(inventory.CharacterCardEntries).ToList();
             var targetIndex = 0;
             for (var i = 0; targetIndex < targets.Count; i++)
@@ -365,7 +388,6 @@ internal static class RewardOverrides
         var potionSequence = plan.PotionSequence("Shop");
         if (potionSequence != null && potionSequence.Entries.Count > 0)
         {
-            var roomKey = ReviewRuntime.RoomKey(run, run.CurrentRoom);
             for (var i = 0; i < inventory.PotionEntries.Count; i++)
             {
                 var key = ReviewRuntime.AssignKey(roomKey, "shop_potion", i);
@@ -440,7 +462,89 @@ internal static class RewardOverrides
         return sequence.Take(key, ReviewRuntime.HasWhiteBeastStatue(player));
     }
 
-    private static void ApplyMerchantCard(MerchantCardEntry entry, CardRef cardRef, Player player)
+    private static void ApplyMerchantStock(MerchantInventory inventory, MerchantRewardRecord merchant,
+        Player player)
+    {
+        var cards = inventory.CharacterCardEntries
+            .Concat(inventory.ColorlessCardEntries)
+            .ToList();
+        var cardCount = Math.Min(cards.Count, merchant.Cards.Count);
+        for (var i = 0; i < cardCount; i++)
+        {
+            if (string.IsNullOrWhiteSpace(merchant.Cards[i].Id))
+                continue;
+            ApplyMerchantCard(cards[i], merchant.Cards[i], player);
+        }
+
+        var potionCount = Math.Min(inventory.PotionEntries.Count, merchant.Potions.Count);
+        for (var i = 0; i < potionCount; i++)
+        {
+            var potionId = merchant.Potions[i];
+            if (string.IsNullOrWhiteSpace(potionId))
+                continue;
+            ApplyMerchantPotion(inventory.PotionEntries[i], potionId, player);
+        }
+
+        var relicCount = Math.Min(inventory.RelicEntries.Count, merchant.Relics.Count);
+        for (var i = 0; i < relicCount; i++)
+        {
+            var relicId = merchant.Relics[i];
+            if (string.IsNullOrWhiteSpace(relicId))
+                continue;
+            ApplyMerchantRelic(inventory.RelicEntries[i], relicId, player);
+        }
+
+        Log.Info($"SeedReview: merchant stock override act={merchant.Act} floor={merchant.Floor} " +
+                 $"cards={cardCount}/{merchant.Cards.Count} potions={potionCount}/{merchant.Potions.Count} " +
+                 $"relics={relicCount}/{merchant.Relics.Count}");
+    }
+
+    internal static void ApplyMerchantRestock(MerchantEntry entry, string kind)
+    {
+        var plan = ReviewRuntime.Plan;
+        if (plan == null || plan.Mode != ReviewMode.VanillaRewards)
+            return;
+        var player = entry.Player;
+        if (player?.RunState is not RunState run || entry.Id is not uint entryId)
+            return;
+
+        var roomKey = ReviewRuntime.RoomKey(run, run.CurrentRoom);
+        var merchant = plan.SelectedMerchant(roomKey);
+        if (merchant == null || merchant.Skip)
+            return;
+
+        var prefix = $"{roomKey}:restock:{kind}:{entryId}";
+        var ordinal = plan.MerchantRestockAssignments.Count(a =>
+            a.Key.StartsWith(prefix + ":", StringComparison.Ordinal));
+        var record = merchant.Restocks.FirstOrDefault(r =>
+            r.Kind == kind && r.EntryId == entryId && r.Ordinal == ordinal);
+        if (record == null)
+            return;
+
+        plan.MerchantRestockAssignments.Add(new SequenceAssignment
+        {
+            Key = $"{prefix}:{ordinal}",
+            Index = ordinal
+        });
+
+        switch (kind)
+        {
+            case "card" when record.Card != null:
+                ApplyMerchantCard((MerchantCardEntry)entry, record.Card, player, "shop_restock_card");
+                break;
+            case "potion" when !string.IsNullOrWhiteSpace(record.PotionId):
+                ApplyMerchantPotion((MerchantPotionEntry)entry, record.PotionId, player, "shop_restock_potion");
+                break;
+            case "relic" when !string.IsNullOrWhiteSpace(record.RelicId):
+                ApplyMerchantRelic((MerchantRelicEntry)entry, record.RelicId, player, "shop_restock_relic");
+                break;
+        }
+
+        ReviewRuntime.Persist(run);
+    }
+
+    private static void ApplyMerchantCard(MerchantCardEntry entry, CardRef cardRef, Player player,
+        string logKind = "shop_card")
     {
         var original = entry.CreationResult?.Card.Id.Entry;
         try
@@ -450,7 +554,7 @@ internal static class RewardOverrides
             MerchantCardResultProperty.GetSetMethod(true)!.Invoke(entry, [new CardCreationResult(card)]);
             entry.CalcCost();
             player.PlayerRng.Shops.LoadFromSerializable(snapshot);
-            ReviewLog.Override((RunState)player.RunState, "shop_card", original, cardRef.Id, "商店卡牌覆写");
+            ReviewLog.Override((RunState)player.RunState, logKind, original, cardRef.Id, "商店卡牌覆写");
         }
         catch (Exception error)
         {
@@ -458,7 +562,8 @@ internal static class RewardOverrides
         }
     }
 
-    private static void ApplyMerchantPotion(MerchantPotionEntry entry, string potionId, Player player)
+    private static void ApplyMerchantPotion(MerchantPotionEntry entry, string potionId, Player player,
+        string logKind = "shop_potion")
     {
         try
         {
@@ -470,11 +575,31 @@ internal static class RewardOverrides
             MerchantPotionModelProperty.GetSetMethod(true)!.Invoke(entry, [potion]);
             entry.CalcCost();
             player.PlayerRng.Shops.LoadFromSerializable(snapshot);
-            ReviewLog.Override((RunState)player.RunState, "shop_potion", null, potionId, "商店药水覆写");
+            ReviewLog.Override((RunState)player.RunState, logKind, null, potionId, "商店药水覆写");
         }
         catch (Exception error)
         {
             Log.Warn($"SeedReview: could not override merchant potion {potionId}: {error.Message}");
+        }
+    }
+
+    private static void ApplyMerchantRelic(MerchantRelicEntry entry, string relicId, Player player,
+        string logKind = "shop_relic")
+    {
+        var original = entry.Model?.Id.ToString();
+        try
+        {
+            var canonical = ModelDb.GetByIdOrNull<RelicModel>(ModelId.Deserialize(relicId));
+            if (canonical == null)
+                return;
+            var snapshot = player.PlayerRng.Shops.ToSerializable();
+            MerchantRelicSetModelMethod.Invoke(entry, [canonical.ToMutable()]);
+            player.PlayerRng.Shops.LoadFromSerializable(snapshot);
+            ReviewLog.Override((RunState)player.RunState, logKind, original, relicId, "商店遗物覆写");
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: could not override merchant relic {relicId}: {error.Message}");
         }
     }
 }

@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Rewards;
@@ -18,6 +19,7 @@ using MegaCrit.Sts2.Core.Saves.Runs;
 using SeedReview.Models;
 using SeedReview.Records;
 using SeedReview.Review;
+using SeedReview.UI;
 
 namespace SeedReview.Patches;
 
@@ -187,7 +189,51 @@ internal static class MerchantSetupPatch
             .Select(e => e.Model?.Id.ToString())
             .OfType<string>()
             .ToList();
-        RunRecorder.Merchant(run, cards, potions);
+        var relics = __instance.RelicEntries
+            .Select(e => e.Model?.Id.ToString())
+            .OfType<string>()
+            .ToList();
+        RunRecorder.Merchant(run, cards, potions, relics);
+    }
+}
+
+[HarmonyPatch(typeof(MerchantCardEntry), "RestockAfterPurchase", new[] { typeof(MerchantInventory) })]
+internal static class MerchantCardRestockPatch
+{
+    private static void Postfix(MerchantCardEntry __instance)
+    {
+        if (ReviewRuntime.IsActive)
+            RewardOverrides.ApplyMerchantRestock(__instance, "card");
+        if (!RunRecorder.Recording || __instance.Id is not uint id)
+            return;
+        RunRecorder.MerchantRestock("card", id,
+            __instance.CreationResult is { } result ? CardRef.From(result.Card.ToSerializable()) : null);
+    }
+}
+
+[HarmonyPatch(typeof(MerchantPotionEntry), "RestockAfterPurchase", new[] { typeof(MerchantInventory) })]
+internal static class MerchantPotionRestockPatch
+{
+    private static void Postfix(MerchantPotionEntry __instance)
+    {
+        if (ReviewRuntime.IsActive)
+            RewardOverrides.ApplyMerchantRestock(__instance, "potion");
+        if (!RunRecorder.Recording || __instance.Id is not uint id)
+            return;
+        RunRecorder.MerchantRestock("potion", id, potionId: __instance.Model?.Id.ToString());
+    }
+}
+
+[HarmonyPatch(typeof(MerchantRelicEntry), "RestockAfterPurchase", new[] { typeof(MerchantInventory) })]
+internal static class MerchantRelicRestockPatch
+{
+    private static void Postfix(MerchantRelicEntry __instance)
+    {
+        if (ReviewRuntime.IsActive)
+            RewardOverrides.ApplyMerchantRestock(__instance, "relic");
+        if (!RunRecorder.Recording || __instance.Id is not uint id)
+            return;
+        RunRecorder.MerchantRestock("relic", id, relicId: __instance.Model?.Id.ToString());
     }
 }
 
@@ -251,6 +297,15 @@ internal static class RelicObtainPatch
         // Also record relics obtained during review runs.
         if (RunRecorder.Recording)
             RunRecorder.RelicReward(relicId, run, player);
+    }
+}
+
+[HarmonyPatch(typeof(NMainMenu), nameof(NMainMenu._Ready))]
+internal static class MainMenuReviewEntryPatch
+{
+    private static void Postfix(NMainMenu __instance)
+    {
+        MainMenuReviewButton.Install(__instance);
     }
 }
 

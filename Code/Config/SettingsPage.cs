@@ -46,7 +46,7 @@ internal static class SettingsPage
                         "review_note",
                         ModSettingsText.Literal(
                             "原版历史记录缺少未选择事件的奖励与节点随机数，因此只能使用奖励序列覆写；" +
-                            "本 Mod 记录的详细对局可以按节点恢复随机数，并按记录覆写卡牌/药水/事件/商店奖励，使复盘奖励与原局一致。")))
+                            "本 Mod 记录的详细对局可以按节点恢复随机数，使复盘奖励与原局一致。")))
                 .AddSection("logs", section => section
                     .WithTitle(ModSettingsText.Literal("日志与导出"))
                     .AddButton(
@@ -55,7 +55,7 @@ internal static class SettingsPage
                         ModSettingsText.Literal("导出 ZIP"),
                         ExportDialogs.ExportLogs,
                         ModSettingsButtonTone.Accent,
-                        ModSettingsText.Literal("将最近一局复盘日志打包导出到所选目录；没有日志时会提示不存在。"))
+                        ModSettingsText.Literal("将最近一局复盘日志打包导出到所选目录，用于问题反馈。"))
                     .AddButton(
                         "export_records",
                         ModSettingsText.Literal("导出对局记录"),

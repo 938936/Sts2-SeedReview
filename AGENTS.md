@@ -25,6 +25,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
   路径不同时传 `-p:RitsuWorkshopRoot=...`。
 - 游戏日志：`%APPDATA%\SlayTheSpire2\logs\godot.log`，过滤 `SeedReview` / `ERROR`。
 - 仓库没有自动测试或 CI，必须构建 + 游戏内手工验证。
+- 发布创意工坊：`upload/Upload-SeedReview.ps1`（构建 + 校验版本 + 拷贝 + 上传），流程见 `.opencode/skills/workshop-upload/SKILL.md`。
 
 ## 代码地图
 
@@ -40,6 +41,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - `docs/troubleshooting.md`、`docs/development-experience.md`：问题定位流程与开发经验。
 - `docs/bugfixes.md`：历史问题修复记录（现象、根因、方案、验证）。
 - `.opencode/skills/problem-diagnosis-and-fix/SKILL.md`：问题定位与修复 skill。
+- `.opencode/skills/workshop-upload/SKILL.md`：创意工坊发布 skill（版本号、更新日志、构建拷贝、上传与验证）。
 
 ## 关键约束（容易踩坑）
 

@@ -59,9 +59,10 @@ SeedReview/
     │   ├── RngOverrides.cs         # 随机数覆写
     │   └── ReviewLog.cs            # 复盘日志
     └── UI/
-        ├── HistoryPicker.cs        # 存档 1/2/3 历史选择器
+        ├── HistoryPicker.cs        # 存档 1/2/3 历史选择器（分页 + 单条导出）
         ├── RecordPicker.cs         # 详细记录浏览器
         ├── ImportDialog.cs         # 导入/导出文件对话框
+        ├── MainMenuReviewButton.cs # 主菜单 RitsuLib 图标下方的复盘快捷按钮
         ├── WindowKit.cs            # Godot 窗口辅助
         └── UiHelpers.cs            # 关闭 RitsuLib 设置工作区（弹出子菜单栈）
 ```
@@ -93,7 +94,8 @@ SeedReview/
 - 负责：
   - 卡牌奖励分组
   - 药水奖励序列（含“未掉落”项）
-  - 商店已购买卡牌/药水
+  - 原版历史商店初始库存（未持有送货员/星系仪时，由“剩余商品 + 已购买商品”重建）
+  - 详细记录商店初始库存、送货员补货、星系仪卡牌奖励
   - 事件奖励表
   - 可直接给奖励的遗物表
   - 详细记录中的节点随机数序列
@@ -130,6 +132,15 @@ SeedReview/
 - `ApplyPotionPresence(RewardsSet)`
 - `ApplyRelicReward(RelicReward)`
 - `ApplyMerchant(MerchantInventory)`
+
+商店处理：
+
+- `ReviewPlan.Merchants` 按商店访问顺序消费（`MerchantAssignments` / `NextMerchant`），不按楼层匹配，以兼容复盘时走不同路线。
+- 原版历史在未持有「送货员」/「星系仪」的商店，重建并覆盖角色卡（5 张）、无色卡（2 张）、药水（3 瓶）、遗物（3 个）；`Skip=true` 的占位商店只消费不覆写。
+- 详细记录覆盖初始库存，并按 `MerchantRestockRecord` 的槽位 `EntryId` + `Ordinal` 覆写「送货员」补货。
+- 购买「星系仪」后产生的卡牌奖励从 `CardRewards` 转入 `ORRERY` 遗物奖励表，购买后按记录覆写。
+- 覆写后调用 `CalcCost()`，让价格跟随新卡牌/药水/遗物稀有度，并保存/恢复 `PlayerRng.Shops` 快照。
+- 旧计划没有 `Merchants` 时，仍使用历史已购买序列做兼容覆写。
 
 关键原则：
 
@@ -190,7 +201,8 @@ SeedReview/
 - `Resume(RunState)`：读档时按种子恢复未完成记录。
 - `EnterRoom(...)`：记录节点入口随机数、卡牌、遗物。
 - `CardReward(...)` / `PotionReward(...)` / `RelicReward(...)`：记录奖励（复盘对局记录覆写后的最终结果）。
-- `Merchant(...)`：记录商店库存。
+- `Merchant(...)`：记录商店初始卡牌、药水、遗物库存。
+- `MerchantRestock(...)`：记录送货员补货（槽位、序号、补货后的商品）。
 - `ChooseOption(...)`：记录事件选项。
 - `OnSave(...)`：每次存档持久化。
 - `Finish(SerializableRun, ...)`：对局结束时写入完整记录。主菜单「放弃」时没有存活的 `RunState`，`Finish` 会按 `seed + StartTime` 从磁盘找回最后一份未完成记录再收尾。
@@ -209,7 +221,18 @@ SeedReview/
 - `FindOpen(seed, startTime)`：进程重启后从磁盘找回未完成记录（主菜单放弃场景）。
 - 保存新数据时清理同一 `Id` 的旧文件，避免 `StartTime` 修正后留下重复文件。
 
-### 3.4 `Patches` 目录
+### 3.4 `UI` 目录
+
+- `HistoryPicker`：存档 1/2/3 历史记录选择器。
+  - 按历史文件名中的 `StartTime` 排序，每页只解析当前页的 30 条记录。
+  - 左右两侧分别是可自动换行的信息块和「复盘」「导出」按钮。
+  - 「导出」把原始 `.run` 内容原样写出，可再次导入或分享。
+- `RecordPicker`：详细记录浏览器，每页 30 条。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。
+- 导出时先隐藏承载列表的 `Window`：嵌入式 Godot `Window` 始终位于普通 `CanvasLayer` 之上，若不隐藏会遮住 `RitsuFileDialog`；确认、取消或异常后恢复。
+- `MainMenuReviewButton`：在主菜单 RitsuLib 设置图标下方添加「复盘」按钮，点击后通过 `ModSettingsNavigator.RequestOpenByIds` 打开本 Mod 设置页。
+- `WindowKit.AddInfoBlock` / `AddActionButton`：列表行的换行信息块和固定宽度操作按钮。
+
+### 3.5 `Patches` 目录
 
 全部补丁集中在 `GamePatches.cs`，便于审查。
 
@@ -222,13 +245,17 @@ SeedReview/
 | 5 | `PotionReward.Populate` | Postfix | 覆写或记录药水奖励 |
 | 6 | `RelicReward.Populate` | Postfix | 标记可直接给奖励的遗物 |
 | 7 | `RewardsSet.WithRewardsFromRoom` | Postfix | 增删战斗药水奖励 |
-| 8 | `MerchantInventory.Setup` | Postfix | 覆写或记录商店 |
-| 9 | `EventOption.Chosen` | Prefix | 记录玩家选择的事件选项 |
-| 10 | `EventSynchronizer.BeginEvent` | Postfix | 事件 mutable 实例创建后记录可见选项（不能在建房 Prefix 访问 `LocalMutableEvent`） |
-| 11 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 持久化复盘状态、写存档日志、持久化详细记录 |
-| 12 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志（含主菜单放弃） |
+| 8 | `MerchantInventory.Setup` | Postfix | 覆写或记录商店初始库存 |
+| 9 | `MerchantCardEntry.RestockAfterPurchase` | Postfix | 覆写或记录送货员卡牌补货 |
+| 10 | `MerchantPotionEntry.RestockAfterPurchase` | Postfix | 覆写或记录送货员药水补货 |
+| 11 | `MerchantRelicEntry.RestockAfterPurchase` | Postfix | 覆写或记录送货员遗物补货 |
+| 12 | `EventOption.Chosen` | Prefix | 记录玩家选择的事件选项 |
+| 13 | `EventSynchronizer.BeginEvent` | Postfix | 事件 mutable 实例创建后记录可见选项（不能在建房 Prefix 访问 `LocalMutableEvent`） |
+| 14 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 持久化复盘状态、写存档日志、持久化详细记录 |
+| 15 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志（含主菜单放弃） |
 | 13 | `RelicCmd.Obtain(RelicModel,Player,int)` | Prefix | 遗物获取前随机数覆写 / 记录遗物 |
 | 14 | `NRunHistory.DisplayRun` | Postfix | 历史记录页面添加“复盘此局”按钮 |
+| 17 | `NMainMenu._Ready` | Postfix | 主菜单 RitsuLib 图标下方添加「复盘」快捷按钮 |
 
 ---
 
@@ -448,8 +475,9 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 
 - 卡牌：`{roomKey}:card:{ordinal}`
 - 药水：`{roomKey}:potion:{ordinal}`
-- 商店卡牌：`{roomKey}:shop_card:{i}`
-- 商店药水：`{roomKey}:shop_potion:{i}`
+- 商店初始库存：`{roomKey}`（按访问顺序取 `Merchants`）
+- 商店补货：`{roomKey}:restock:{kind}:{entryId}:{ordinal}`
+- 旧版商店卡牌/药水：`{roomKey}:shop_card:{i}` / `{roomKey}:shop_potion:{i}`
 - 节点随机数：`{roomKey}`
 
 其中 `roomKey` 包含幕、总楼层、地图点类型、房间类型和模型 ID。
@@ -518,8 +546,10 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 ## 9. 已知限制
 
 - 原版历史记录会保存卡牌奖励的完整候选（含未选择项），但不会保存每张候选的来源；遗物追加牌只能结合数量、类型和 `was_picked` 推断。
-- 原版历史记录没有未选择事件选项信息；原版商店只保存已购买记录，没有完整库存。
-- 详细记录保存商店卡牌和药水库存；遗物货架当前只记录实际获得的遗物。
+- 原版历史记录没有未选择事件选项信息；原版商店可以用“剩余商品 + 已购买商品”重建初始货架，但一旦原局持有「送货员」或「星系仪」，补货/额外卡牌奖励会与商店记录混合，因此这些商店及之后的商店不覆写。
+- 原版历史重建只能恢复商品集合，无法完全恢复被购买卡牌原来所在的槽位。
+- 详细记录保存商店初始卡牌、药水、遗物库存，以及送货员补货和星系仪卡牌奖励。
+- 旧版详细记录没有商店遗物库存、送货员补货和星系仪奖励字段，需要重新记录。
 - 事件未选择选项的奖励无法在不重新生成的情况下观测。
 - 水晶球占卜事件按要求不覆写。
 - 详细记录的自动恢复依赖同一 Mod 组合和游戏版本。

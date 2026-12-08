@@ -50,7 +50,8 @@
 | 进入复盘后黑屏/深色遮罩，按 Esc 才消失 | RitsuLib 设置工作区未真正关闭（只 `Hide` 未 `Pop`） | 启动入口是否为设置页；`UiHelpers.CloseRitsuSettingsOverlay`；`RitsuOverlayHost` 的 `_fixedBackdrop` |
 | 战斗卡牌奖励多出/缺少卡牌 | 计划把遗物追加牌当成了基础牌，或当前遗物未生效 | `review-start.json` 中对应 `RewardGroup.Cards` / `AddedCards`；原历史 `card_choices`；当前遗物列表 |
 | 卡牌奖励内容整体偏移 | 序列分组错误（3/4 张分组、多次卡牌奖励同房间） | `review-start.json` 的计划序列；`floors.jsonl` 的楼层顺序 |
-| 商店/事件奖励不对 | 事件选项键、遗物奖励表、商店库存记录不完整 | `review-start.json` 的 `Events` / `Relics`；`EventChoices` 的选项键 |
+| 商店/事件奖励不对 | 事件选项键、遗物奖励表、商店库存记录不完整 | `review-start.json` 的 `Events` / `Relics` / `Merchants`；`EventChoices` 的选项键 |
+| 商店从某个节点开始整体不同 | 「送货员」/「星系仪」使历史商店记录混入补货或额外卡牌奖励；计划对应项被标记 `Skip` | `review-start.json` 的 `Merchants` 中该商店 `Skip` 是否为 `true`；覆写日志 `shop_card` / `shop_potion` / `shop_relic` |
 | 读档后同一奖励重复推进或跳过 | 未使用分配键，或覆写后未 `Persist` | `save-XXX.json` 的 `Assignments` / `Next` |
 | 随机数覆写模式奖励与原局不同 | 白名单随机流不足，或恢复时机不对 | `RngOverrides`、`floors.jsonl` 的 `random` 快照 |
 | 设置页不出现 / Mod 未加载 | manifest、RitsuLib 版本、`PatchAll` 异常 | `godot.log` 中的 `SeedReview` / `Failed to load` |
