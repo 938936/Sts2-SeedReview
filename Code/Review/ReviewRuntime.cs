@@ -33,6 +33,9 @@ internal static class ReviewRuntime
             Plan = PendingPlan.CloneForNewRun()
         };
         PendingPlan = null;
+        // Plans written before the sequence-end checkpoint existed still need one; computing it
+        // here also keeps the value in the run save from the very first room.
+        Active.Plan.EnsureSequenceEnd();
         Persist(run);
         Log.Info($"SeedReview: review run activated seed={run.Rng.StringSeed} mode={Active.Plan.Mode}.");
     }
@@ -42,6 +45,7 @@ internal static class ReviewRuntime
         if (Slot?.TryGet(run, out var state) == true && state.Active)
         {
             Active = state;
+            Active.Plan.EnsureSequenceEnd();
             Log.Info($"SeedReview: review state restored seed={run.Rng.StringSeed} mode={state.Plan.Mode}.");
         }
     }

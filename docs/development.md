@@ -259,6 +259,8 @@ seedreview export      # 导出最近复盘日志到 SeedReview/exports
 22. 详细记录列表每页 30 条，超过一页时可翻页；删除记录后页码正确。
 23. 点击历史/详细记录的「导出」时，文件选择框显示在列表窗口之上；取消后列表恢复。
 24. 窗口缩小时，历史记录和详细记录右侧操作按钮仍保持可见（不出现横向滚动）。
+25. 随机数覆写复盘连续打到计划节点耗尽之后：`save-XXX.json` 出现 `sequence_end` / `sequence_end_capture`，后续战斗奖励不再复现原局更靠后的节点，且下一房间的起始计数器等于上一房间回填值。
+26. 拥有「捕梦网」「小邮箱」时在休息处休息：详细记录的休息节点出现 `RelicTriggers`；用该记录开随机数覆写复盘并同样休息，卡牌奖励与两瓶药水按记录覆写（`overrides` 中可见 `card_reward` / `potion_reward`）。
 
 ### 5.6 排障
 
@@ -302,6 +304,8 @@ seedreview export      # 导出最近复盘日志到 SeedReview/exports
 
 - 奖励覆写模式：不要提前消耗或回退随机数，只在生成完成后替换结果。
 - 随机数覆写模式：只恢复白名单中的奖励相关 RNG。
+- 序列耗尽或遇到原记录之外的事件时，必须让随机流离开录制区间：改用 `ReviewPlan.SequenceEndRng` 检查点（`RngOverrides.ApplySequenceEnd` / `OnRoomExit`），进入时覆写、离开时回填，否则会依次复现原局更靠后的奖励。
+- 遗物直接奖励（`DirectRewardRelics`）要记录来源（`RelicRewardSource`），详细记录写入 `RelicTriggers`；随机数覆写模式下也要用奖励序列覆写它们的奖励。
 - 复盘对局记录必须保存原复盘方式；再次复盘时沿用相同方式，不能在 `VanillaRewards` 与 `DetailedRandom` 之间切换。
 - 不要恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi` 等战斗随机流。
 - 修改 `RewardRngPolicy` 前必须确认不会影响战斗。

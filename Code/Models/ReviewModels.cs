@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
 using MegaCrit.Sts2.Core.Saves;
@@ -121,6 +122,50 @@ public sealed class RngSnapshot
     public List<RngStateDto> RunRngValues { get; set; } = new();
     public float CardRarityOdds { get; set; }
     public float PotionRewardOdds { get; set; }
+
+    /// <summary>
+    /// Returns a copy whose every stream has been advanced by <paramref name="draws"/> draws.
+    /// Used to build the "sequence end" checkpoint: the recorded run's last snapshot still had to
+    /// generate one more reward after it was captured, so replaying from the raw snapshot would
+    /// reuse that reward. Advancing a fixed amount leaves the recorded section entirely.
+    /// </summary>
+    public RngSnapshot Advance(int draws)
+    {
+        var copy = new RngSnapshot
+        {
+            PlayerRngKeys = PlayerRngKeys.ToList(),
+            RunRngKeys = RunRngKeys.ToList(),
+            CardRarityOdds = CardRarityOdds,
+            PotionRewardOdds = PotionRewardOdds
+        };
+        foreach (var value in PlayerRngValues)
+            copy.PlayerRngValues.Add(Advanced(value, draws));
+        foreach (var value in RunRngValues)
+            copy.RunRngValues.Add(Advanced(value, draws));
+        return copy;
+    }
+
+    private static RngStateDto Advanced(RngStateDto state, int draws)
+    {
+        if (draws <= 0)
+            return state;
+        var rng = new Rng(state.ToSerializable());
+        for (var i = 0; i < draws; i++)
+            rng.NextUnsignedLong();
+        return RngStateDto.From(rng.ToSerializable());
+    }
+
+    public int CounterOf(string key, bool run)
+    {
+        var keys = run ? RunRngKeys : PlayerRngKeys;
+        var values = run ? RunRngValues : PlayerRngValues;
+        for (var i = 0; i < keys.Count && i < values.Count; i++)
+        {
+            if (keys[i] == key)
+                return values[i].Counter;
+        }
+        return -1;
+    }
 
     public static RngSnapshot Capture(RunState run, Player player)
     {
@@ -412,6 +457,18 @@ public sealed class EventOptionRecord
     public List<PotionSlot> PotionSlots { get; set; } = new();
 }
 
+/// <summary>
+/// Rewards granted directly by a relic (for example Ancient pickup relics, or Dream Catcher and
+/// Tiny Mailbox at rest sites). Kept per relic id so relics that trigger repeatedly consume their
+/// recorded rewards in trigger order.
+/// </summary>
+public sealed class RelicRewardTrigger
+{
+    public string RelicId { get; set; } = "";
+    public List<RewardGroup> CardGroups { get; set; } = new();
+    public List<PotionSlot> PotionSlots { get; set; } = new();
+}
+
 public sealed class DetailedNodeRecord
 {
     public int Act { get; set; }
@@ -425,6 +482,11 @@ public sealed class DetailedNodeRecord
     public List<RewardGroup> CardRewards { get; set; } = new();
     public List<PotionSlot> PotionRewards { get; set; } = new();
     public List<string> RelicRewards { get; set; } = new();
+    /// <summary>
+    /// Rewards granted directly by a relic at this node, grouped by relic id. Additive field:
+    /// older records keep those rewards inside <see cref="CardRewards"/> / <see cref="PotionRewards"/>.
+    /// </summary>
+    public List<RelicRewardTrigger> RelicTriggers { get; set; } = new();
     public MerchantRewardRecord? Merchant { get; set; }
     public List<EventOptionRecord> EventOptions { get; set; } = new();
 }
@@ -466,6 +528,13 @@ public sealed class DetailedRunRecord
 
 public sealed class ReviewPlan
 {
+    /// <summary>
+    /// How many extra draws the sequence-end checkpoint starts after the recorded run's last node.
+    /// The last recorded node still consumed around 10-20 draws while generating its own reward,
+    /// so replaying from its raw snapshot would reuse that reward.
+    /// </summary>
+    public const int SequenceEndDraws = 64;
+
     public int SchemaVersion { get; set; } = 1;
     public ReviewMode Mode { get; set; } = ReviewMode.VanillaRewards;
     public string SourceId { get; set; } = "";
@@ -500,6 +569,67 @@ public sealed class ReviewPlan
     public List<SequenceAssignment> RelicRngAssignments { get; set; } = new();
     public int NextEventRng { get; set; }
     public int NextRelicRng { get; set; }
+
+    /// <summary>
+    /// Random streams used for rooms that have no recorded replay data ("sequence end" checkpoint).
+    /// Initialised from the recorded run's last node advanced by <see cref="SequenceEndDraws"/>
+    /// draws, then carried forward room by room: every node that runs on this checkpoint writes
+    /// its final random state back here when it is left. Persisted so a reload continues the chain.
+    /// </summary>
+    public RngSnapshot? SequenceEndRng { get; set; }
+
+    /// <summary>
+    /// True while the current room is running from <see cref="SequenceEndRng"/>. Its final random
+    /// state is written back to the checkpoint on room exit.
+    /// </summary>
+    public bool SequenceEndActive { get; set; }
+
+    /// <summary>
+    /// Snapshot of the recorded run's last node (highest act/floor, then highest reward counter).
+    /// Older plans only carry per-node snapshots, so the last node is derived from them.
+    /// </summary>
+    public RngSnapshot? LastNodeSnapshot()
+    {
+        RngSnapshot? best = null;
+        var bestAct = -1;
+        var bestFloor = -1;
+        var bestCounter = -1;
+
+        void Consider(RngNode node)
+        {
+            if (node.Snapshot == null || node.Snapshot.PlayerRngValues.Count == 0)
+                return;
+            var counter = node.Snapshot.CounterOf("Rewards", run: false);
+            if (node.Act > bestAct ||
+                (node.Act == bestAct && node.Floor > bestFloor) ||
+                (node.Act == bestAct && node.Floor == bestFloor && counter > bestCounter))
+            {
+                bestAct = node.Act;
+                bestFloor = node.Floor;
+                bestCounter = counter;
+                best = node.Snapshot;
+            }
+        }
+
+        foreach (var sequence in RngSequences)
+        foreach (var entry in sequence.Entries)
+            Consider(entry);
+        foreach (var node in EventRngNodes)
+            Consider(node);
+        foreach (var node in RelicRngNodes)
+            Consider(node);
+        return best;
+    }
+
+    /// <summary>
+    /// Returns the sequence-end checkpoint, initialising it from the recorded run's last node when
+    /// it has not been built yet (for example in plans written before the checkpoint existed).
+    /// </summary>
+    public RngSnapshot? EnsureSequenceEnd()
+    {
+        SequenceEndRng ??= LastNodeSnapshot()?.Advance(SequenceEndDraws);
+        return SequenceEndRng;
+    }
 
     public CardSequence? CardSequence(string key) =>
         CardSequences.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
@@ -592,6 +722,7 @@ public sealed class ReviewPlan
         copy.RelicRngAssignments = new();
         copy.NextEventRng = 0;
         copy.NextRelicRng = 0;
+        copy.SequenceEndActive = false;
         return copy;
     }
 }

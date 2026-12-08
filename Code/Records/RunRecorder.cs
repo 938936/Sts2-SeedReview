@@ -21,6 +21,16 @@ internal static class RunRecorder
     private static string? _currentOptionKey;
     private static string? _currentEventId;
 
+    /// <summary>
+    /// Set while a direct-reward relic is being obtained, so rewards generated inside
+    /// <c>RelicCmd.Obtain</c> are recorded against that relic instead of the room.
+    /// </summary>
+    internal static string? ActiveRelicRewardId { get; private set; }
+
+    internal static void BeginRelicReward(string relicId) => ActiveRelicRewardId = relicId;
+
+    internal static void ClearRelicReward() => ActiveRelicRewardId = null;
+
     // Review runs are recorded too: the player may want to review the review run again.
     // ReviewRuntime only controls reward/RNG overrides, not whether a detailed record exists.
     internal static bool Recording => Current != null;
@@ -170,10 +180,15 @@ internal static class RunRecorder
         _currentOptionKey = key;
     }
 
-    internal static void CardReward(RewardGroup group)
+    internal static void CardReward(RewardGroup group, string? relicId = null)
     {
         if (!Recording || CurrentNode == null || group.Cards.Count == 0)
             return;
+        if (relicId != null)
+        {
+            RelicTrigger(relicId).CardGroups.Add(group);
+            return;
+        }
         var option = FindOption();
         if (option != null)
             option.CardGroups.Add(group);
@@ -181,15 +196,31 @@ internal static class RunRecorder
             CurrentNode.CardRewards.Add(group);
     }
 
-    internal static void PotionReward(PotionSlot slot)
+    internal static void PotionReward(PotionSlot slot, string? relicId = null)
     {
         if (!Recording || CurrentNode == null)
             return;
+        if (relicId != null)
+        {
+            RelicTrigger(relicId).PotionSlots.Add(slot);
+            return;
+        }
         var option = FindOption();
         if (option != null)
             option.PotionSlots.Add(slot);
         else
             CurrentNode.PotionRewards.Add(slot);
+    }
+
+    private static RelicRewardTrigger RelicTrigger(string relicId)
+    {
+        var trigger = CurrentNode!.RelicTriggers.FirstOrDefault(t => t.RelicId == relicId);
+        if (trigger == null)
+        {
+            trigger = new RelicRewardTrigger { RelicId = relicId };
+            CurrentNode.RelicTriggers.Add(trigger);
+        }
+        return trigger;
     }
 
     internal static void RelicReward(string relicId, RunState run, Player player)

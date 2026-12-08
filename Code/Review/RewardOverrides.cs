@@ -60,6 +60,20 @@ internal static class RewardOverrides
         _activeRelicId = relicId;
     }
 
+    /// <summary>
+    /// Id of the relic whose rewards are currently being generated (set while a direct-reward
+    /// relic is obtained). Used to tag the reward instances with their source.
+    /// </summary>
+    internal static string? ActiveRelicId => _activeRelicId;
+
+    /// <summary>
+    /// Reward record that owns this reward instance. Only rewards tagged with their source relic
+    /// are replayed by identity in random mode: a room reward generated after a relic was obtained
+    /// must keep following the random streams.
+    /// </summary>
+    private static RelicRewardRecord? RelicRecordFor(ReviewPlan plan, Reward reward) =>
+        RelicRewardSource.SourceOf(reward) is { } tagged ? plan.FindRelic(tagged) : null;
+
     internal static void ClearRelicReward()
     {
         _activeRelicRecord = null;
@@ -69,14 +83,23 @@ internal static class RewardOverrides
     internal static void ApplyCardReward(CardReward reward)
     {
         var plan = ReviewRuntime.Plan;
-        if (plan == null || plan.Mode != ReviewMode.VanillaRewards)
+        if (plan == null)
             return;
 
         var player = reward.Player;
         if (player?.RunState is not RunState run)
             return;
 
-        var group = ResolveCardGroup(plan, run, player);
+        // Vanilla mode replays every recorded reward table. The random mode leaves room rewards to
+        // the restored random streams, but relic rewards are still replayed by identity: they can
+        // trigger at a different point than in the recorded run, and the record has their exact
+        // contents.
+        var relicRecord = RelicRecordFor(plan, reward);
+        var group = relicRecord != null
+            ? relicRecord.TakeCardGroup()
+            : plan.Mode == ReviewMode.VanillaRewards
+                ? ResolveCardGroup(plan, run, player)
+                : null;
         if (group == null || (group.Cards.Count == 0 && group.AddedCards.Count == 0))
             return;
 
@@ -214,14 +237,19 @@ internal static class RewardOverrides
     internal static void ApplyPotionReward(PotionReward reward)
     {
         var plan = ReviewRuntime.Plan;
-        if (plan == null || plan.Mode != ReviewMode.VanillaRewards)
+        if (plan == null)
             return;
 
         var player = reward.Player;
         if (player?.RunState is not RunState run)
             return;
 
-        var slot = ResolvePotionSlot(plan, run, player, reward);
+        var relicRecord = RelicRecordFor(plan, reward);
+        var slot = relicRecord != null
+            ? relicRecord.TakePotion()
+            : plan.Mode == ReviewMode.VanillaRewards
+                ? ResolvePotionSlot(plan, run, player, reward)
+                : null;
         if (slot == null || string.IsNullOrWhiteSpace(slot.PotionId))
             return;
 

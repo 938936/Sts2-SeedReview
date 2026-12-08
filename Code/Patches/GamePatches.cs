@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Events;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
@@ -40,8 +41,29 @@ internal static class InitializeNewRunPatch
     {
         if (RunManager.Instance == null)
             return;
-        RunManager.Instance.RoomExited -= RewardOverrides.ClearRelicReward;
-        RunManager.Instance.RoomExited += RewardOverrides.ClearRelicReward;
+        RunManager.Instance.RoomExited -= RoomExitPatch.OnRoomExited;
+        RunManager.Instance.RoomExited += RoomExitPatch.OnRoomExited;
+    }
+}
+
+/// <summary>
+/// Room exit bookkeeping. Runs before the next room is entered, so the sequence-end checkpoint is
+/// filled with the room's final random state before the next room overwrites the streams.
+/// </summary>
+internal static class RoomExitPatch
+{
+    internal static void OnRoomExited()
+    {
+        RewardOverrides.ClearRelicReward();
+        RunRecorder.ClearRelicReward();
+        try
+        {
+            RngOverrides.OnRoomExit();
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: sequence end capture failed: {error.Message}");
+        }
     }
 }
 
@@ -57,8 +79,8 @@ internal static class InitializeSavedRunPatch
         RunRecorder.Resume(run);
         if (RunManager.Instance != null)
         {
-            RunManager.Instance.RoomExited -= RewardOverrides.ClearRelicReward;
-            RunManager.Instance.RoomExited += RewardOverrides.ClearRelicReward;
+            RunManager.Instance.RoomExited -= RoomExitPatch.OnRoomExited;
+            RunManager.Instance.RoomExited += RoomExitPatch.OnRoomExited;
         }
     }
 }
@@ -125,7 +147,8 @@ internal static class CardRewardPopulatePatch
         {
             group.Cards.AddRange(cards.Select(c => CardRef.From(c.Card.ToSerializable())));
         }
-        RunRecorder.CardReward(group);
+        var relicId = RelicRewardSource.SourceOf(__instance);
+        RunRecorder.CardReward(group, relicId);
     }
 }
 
@@ -141,7 +164,78 @@ internal static class PotionRewardPopulatePatch
         if (!RunRecorder.Recording)
             return;
         var potion = RewardOverrides.PotionOf(__instance);
-        RunRecorder.PotionReward(new PotionSlot { PotionId = potion?.Id.ToString() });
+        RunRecorder.PotionReward(new PotionSlot { PotionId = potion?.Id.ToString() },
+            RelicRewardSource.SourceOf(__instance));
+    }
+}
+
+/// <summary>
+/// Tags the reward instances a relic hands out. Rest site relics (Dream Catcher, Tiny Mailbox) add
+/// rewards through <c>Hook.ModifyRestSiteHealRewards</c>; upon-pickup relics call
+/// <c>RewardsCmd.OfferCustom</c> while <see cref="RunRecorder.ActiveRelicRewardId"/> is set.
+/// </summary>
+[HarmonyPatch(typeof(Hook), nameof(Hook.ModifyRestSiteHealRewards))]
+internal static class RestSiteHealRewardsPatch
+{
+    private static List<Reward>? _before;
+
+    private static void Prefix(List<Reward> rewards) => _before = rewards.ToList();
+
+    private static void Postfix(List<Reward> rewards, IEnumerable<AbstractModel> __result)
+    {
+        var before = _before;
+        _before = null;
+        if (before == null)
+            return;
+
+        var added = rewards.Where(r => !before.Contains(r)).ToList();
+        if (added.Count == 0)
+            return;
+
+        var modifiers = (__result ?? Enumerable.Empty<AbstractModel>())
+            .OfType<RelicModel>()
+            .Select(r => r.Id.ToString())
+            .ToList();
+        if (modifiers.Count == 0)
+            return;
+
+        foreach (var reward in added)
+        {
+            var relicId = RestSiteRewardSourceOf(reward, modifiers);
+            if (relicId != null)
+                RelicRewardSource.Tag(reward, relicId);
+        }
+    }
+
+    private static string? RestSiteRewardSourceOf(Reward reward, IReadOnlyList<string> modifiers)
+    {
+        // Only two relics add rewards here today; match them by reward type and keep the hook
+        // generic for a single unknown modifier.
+        var wanted = reward switch
+        {
+            CardReward => "DREAM_CATCHER",
+            PotionReward => "TINY_MAILBOX",
+            _ => null
+        };
+        if (wanted != null && modifiers.FirstOrDefault(id => id.EndsWith(wanted, StringComparison.Ordinal)) is { } match)
+            return match;
+        return modifiers.Count == 1 && PlanBuilder.IsDirectRewardRelic(modifiers[0]) ? modifiers[0] : null;
+    }
+}
+
+[HarmonyPatch(typeof(RewardsCmd), nameof(RewardsCmd.OfferCustom))]
+internal static class RelicRewardTagPatch
+{
+    private static void Prefix(List<Reward> rewards)
+    {
+        var relicId = RunRecorder.ActiveRelicRewardId;
+        if (relicId == null)
+            return;
+        foreach (var reward in rewards)
+            RelicRewardSource.Tag(reward, relicId);
+        // The relic's own reward set is the only one that belongs to it; later sets in the same
+        // room (for example the room's own rewards) must not be attributed again.
+        RunRecorder.ClearRelicReward();
     }
 }
 
@@ -289,10 +383,16 @@ internal static class RelicObtainPatch
         if (ReviewRuntime.IsActive)
         {
             RngOverrides.ApplyForRelic(run, player, relicId);
-            if (ReviewRuntime.Plan is { Mode: ReviewMode.VanillaRewards } plan &&
-                plan.FindRelic(relicId) is { } record)
+            // Reward sequences are replayed by identity in both modes: the relic may be obtained
+            // at a different point than in the recorded run, and the record has the exact rewards.
+            // Repeated relics (rest site) are always identified through their tagged rewards, so
+            // they must not claim rewards generated later in the same room.
+            if (!DirectRewardRelics.IsRepeated(relicId) &&
+                ReviewRuntime.Plan?.FindRelic(relicId) is { } record)
                 RewardOverrides.BeginRelicReward(record, relicId);
         }
+        if (DirectRewardRelics.OffersRewardSet(relicId))
+            RunRecorder.BeginRelicReward(relicId);
 
         // Also record relics obtained during review runs.
         if (RunRecorder.Recording)

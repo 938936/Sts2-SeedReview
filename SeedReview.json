@@ -3,7 +3,7 @@
   "name": "种子复盘 SeedReview",
   "author": "SeedReview",
   "description": "对历史对局进行复盘，按原对局覆写奖励或随机数，避免因玩家决策造成奖励偏差（歪种）。",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "has_pck": false,
   "has_dll": true,
   "affects_gameplay": false,

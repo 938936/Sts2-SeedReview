@@ -161,6 +161,8 @@ python .opencode/skills/problem-diagnosis-and-fix/scripts/inspect_review_log.py 
 - [ ] 药水身份覆写在 `PotionReward.Populate` Postfix。
 - [ ] 药水有/无在 `RewardsSet.WithRewardsFromRoom` Postfix。
 - [ ] 随机数只恢复 `RewardRngPolicy` 白名单，不碰战斗随机流。
+- [ ] 序列耗尽 / 原记录外的事件 / 休息处等无奖励序列房间会使用“序列结束随机数”检查点（`ApplySequenceEnd` + `RoomExited` 回填）。
+- [ ] 遗物直接奖励记录了 `RelicTriggers`，随机数覆写模式也按 `RelicRewardRecord` 覆写；重复触发的遗物按顺序消费。
 - [ ] 序列使用分配键并 `Persist`。
 - [ ] 水晶球占卜（`CRYSTAL_SPHERE`）仍然跳过。
 - [ ] 修改行为后同步 `README.md` / `docs/` / `AGENTS.md`。
@@ -172,5 +174,6 @@ python .opencode/skills/problem-diagnosis-and-fix/scripts/inspect_review_log.py 
 - 用“最后一张就是遗物追加牌”处理所有情况，忽略“玩家选中追加牌”时它在首位。
 - 在 `Populate` 之后再次执行会追加候选的钩子，导致重复追加。
 - 为了修奖励差异而恢复或回退 RNG。
+- 认为“序列耗尽后不再恢复随机数”就等于不再复用原局奖励：随机流会顺着原局后续位置前进，必须主动跳过录制区间。
 - 新增持久化字段后忘记同步 `CloneForNewRun()` / `CopyForNewRun()`。
 - 只构建不进入游戏验证。

@@ -15,13 +15,13 @@ namespace SeedReview.Review;
 
 internal static class PlanBuilder
 {
-    private static readonly HashSet<string> TrackedRelicRewards =
-    [
-        "ASTROLABE", "GLASS_EYE", "SEA_GLASS", "KALEIDOSCOPE",
-        "LOST_COFFER", "PHIAL_HOLSTER", "ALCHEMICAL_COFFER"
-    ];
-
     public static readonly string[] Categories = ["Monster", "Elite", "Boss", "Shop"];
+
+    /// <summary>
+    /// True when the relic is recorded as a "direct reward" relic. Used by the recorder to
+    /// attribute rewards handed out while the relic is being obtained.
+    /// </summary>
+    public static bool IsDirectRewardRelic(string relicId) => DirectRewardRelics.IsDirectReward(relicId);
 
     public static ReviewPlan FromHistory(RunHistory history, DetailedRunRecord? details)
     {
@@ -71,6 +71,8 @@ internal static class PlanBuilder
             }
 
             PopulateRecordedRewards(plan, details);
+            PopulateRelicTriggers(plan, details);
+            SetSequenceEnd(plan, details);
             plan.EventRngNodes = details.EventRngNodes.Select(CloneNode).ToList();
             plan.RelicRngNodes = details.RelicRngNodes.Select(CloneNode).ToList();
             return plan;
@@ -199,7 +201,59 @@ internal static class PlanBuilder
         }
 
         PopulateRecordedRewards(plan, record);
+        PopulateRelicTriggers(plan, record);
+        SetSequenceEnd(plan, record);
         return plan;
+    }
+
+    /// <summary>
+    /// Adds rewards that were granted directly by relics. Relics that trigger repeatedly keep one
+    /// entry per trigger, in trigger order, so the replay consumes them one by one. Recorded
+    /// trigger data replaces the history-derived table for the same relic, because history mixes
+    /// the relic's offer with the rest of that node's choices.
+    /// </summary>
+    private static void PopulateRelicTriggers(ReviewPlan plan, DetailedRunRecord record)
+    {
+        var triggers = record.Nodes
+            .SelectMany(node => node.RelicTriggers.Select(trigger => (Node: node, Trigger: trigger)))
+            .Where(x => !string.IsNullOrWhiteSpace(x.Trigger.RelicId))
+            .Where(x => x.Trigger.CardGroups.Count > 0 || x.Trigger.PotionSlots.Count > 0)
+            .ToList();
+        if (triggers.Count == 0)
+            return;
+
+        foreach (var relicId in triggers.Select(x => x.Trigger.RelicId).Distinct().ToList())
+            plan.Relics.RemoveAll(r => r.RelicId == relicId);
+
+        foreach (var (node, trigger) in triggers)
+        {
+            var relicRecord = plan.FindRelic(trigger.RelicId);
+            if (relicRecord == null)
+            {
+                relicRecord = new RelicRewardRecord { RelicId = trigger.RelicId };
+                plan.Relics.Add(relicRecord);
+            }
+            relicRecord.CardGroups.AddRange(trigger.CardGroups.Select(CloneGroup));
+            relicRecord.PotionSlots.AddRange(trigger.PotionSlots.Select(ClonePotion));
+            Log.Info($"SeedReview: relic reward trigger relic={trigger.RelicId} " +
+                     $"act={node.Act} floor={node.Floor} cards={trigger.CardGroups.Count} " +
+                     $"potions={trigger.PotionSlots.Count}.");
+        }
+    }
+
+    /// <summary>
+    /// Seeds the sequence-end checkpoint from the recorded run's last node advanced by
+    /// <see cref="ReviewPlan.SequenceEndDraws"/> draws.
+    /// </summary>
+    private static void SetSequenceEnd(ReviewPlan plan, DetailedRunRecord record)
+    {
+        var last = record.Nodes.LastOrDefault(n =>
+            n.Snapshot != null && n.Snapshot.PlayerRngValues.Count > 0);
+        if (last == null)
+            return;
+        plan.SequenceEndRng = last.Snapshot.Advance(ReviewPlan.SequenceEndDraws);
+        Log.Info($"SeedReview: sequence end checkpoint act={last.Act} floor={last.Floor} " +
+                 $"room={last.RoomType} from={last.ModelId} draws={ReviewPlan.SequenceEndDraws}.");
     }
 
     /// <summary>
@@ -580,7 +634,7 @@ internal static class PlanBuilder
         foreach (var choice in stats.RelicChoices.Where(c => c.wasPicked))
         {
             var id = choice.choice.ToString();
-            if (string.IsNullOrWhiteSpace(id) || !TrackedRelicRewards.Contains(id.Split('.')[^1]))
+            if (string.IsNullOrWhiteSpace(id) || !DirectRewardRelics.IsUponPickup(id))
                 continue;
             var record = plan.FindRelic(id) ?? new RelicRewardRecord { RelicId = id };
             if (!plan.Relics.Contains(record))

@@ -29,7 +29,11 @@ internal static class RngOverrides
             var eventId = eventRoom.ModelId.ToString();
             var node = plan.TakeEventRng(eventId, key + ":event");
             if (node == null)
+            {
+                ApplySequenceEnd(run, player, eventId, "事件未在原记录中");
                 return;
+            }
+            RememberSequenceEndBeforeReplay(run, player, eventId);
             Apply(run, player, node.Snapshot);
             ReviewLog.Override(run, "event_rng", null, eventId, "事件随机数覆写");
             ReviewRuntime.Persist(run);
@@ -38,15 +42,138 @@ internal static class RngOverrides
 
         var category = ReviewRuntime.CategoryForRoom(room, run.CurrentMapPoint?.PointType);
         if (category.Length == 0)
+        {
+            // Rooms without a reward sequence (rest sites, treasure, map) still join the
+            // checkpoint chain so their random consumption carries over to the next room.
+            ApplySequenceEnd(run, player, room.RoomType.ToString(), "该房间不覆写随机数");
             return;
+        }
         var sequence = plan.RngSequence(category);
         var rngNode = sequence?.Take(key);
         if (rngNode == null)
+        {
+            ApplySequenceEnd(run, player, category, "随机数序列已耗尽");
             return;
+        }
 
+        RememberSequenceEndBeforeReplay(run, player, $"{category}@{rngNode.Floor}");
         Apply(run, player, rngNode.Snapshot);
         ReviewLog.Override(run, "room_rng", null, $"{category}@{rngNode.Floor}", "节点随机数覆写");
         ReviewRuntime.Persist(run);
+    }
+
+    /// <summary>
+    /// Called right before a recorded snapshot is applied. If the room was running on the
+    /// sequence-end checkpoint, remember where it got to before the replay rewinds the streams and
+    /// stop the room from writing the rewound state back on exit. Without this a recorded relic
+    /// (for example a treasure chest relic) would pull the checkpoint back into the recorded
+    /// region, and every following room would replay the recorded run's later rewards again.
+    /// </summary>
+    private static void RememberSequenceEndBeforeReplay(RunState run, Player player, string subject)
+    {
+        var plan = ReviewRuntime.Plan;
+        if (plan == null || !plan.SequenceEndActive)
+            return;
+        plan.SequenceEndRng = RngSnapshot.Capture(run, player);
+        plan.SequenceEndActive = false;
+        ReviewLog.Override(run, "sequence_end_hold", null, subject,
+            "录制节点回退前保留序列结束随机数", Counters(plan.SequenceEndRng));
+        ReviewRuntime.Persist(run);
+    }
+
+    /// <summary>
+    /// Applies the "sequence end" checkpoint to a room that has no recorded replay data, so its
+    /// rewards no longer walk through the recorded run's later positions.
+    /// </summary>
+    private static void ApplySequenceEnd(RunState run, Player player, string subject, string note)
+    {
+        var plan = ReviewRuntime.Plan;
+        if (plan == null)
+            return;
+        var snapshot = plan.EnsureSequenceEnd();
+        if (snapshot == null)
+            return;
+
+        plan.SequenceEndActive = true;
+        Apply(run, player, snapshot);
+        ReviewLog.Override(run, "sequence_end", null, subject, $"{note}，使用序列结束随机数",
+            Counters(snapshot));
+        ReviewRuntime.Persist(run);
+    }
+
+    /// <summary>
+    /// Fills the sequence-end checkpoint with the random state the room reached before it was
+    /// left. Runs on room exit, i.e. before the next room's own overwrite.
+    /// </summary>
+    internal static void OnRoomExit()
+    {
+        var plan = ReviewRuntime.Plan;
+        if (plan == null || plan.Mode != ReviewMode.DetailedRandom || !plan.SequenceEndActive)
+            return;
+
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        plan.SequenceEndActive = false;
+        var player = run == null ? null : ReviewRuntime.Player(run);
+        if (run == null || player == null)
+            return;
+
+        var snapshot = MergeForward(plan.SequenceEndRng, RngSnapshot.Capture(run, player));
+        plan.SequenceEndRng = snapshot;
+        ReviewRuntime.Persist(run);
+        ReviewLog.Override(run, "sequence_end_capture", null, $"floor {run.TotalFloor}",
+            "回填序列结束随机数", Counters(snapshot));
+    }
+
+    /// <summary>
+    /// Keeps the checkpoint monotonic: a stream whose captured counter is behind the checkpoint
+    /// keeps the checkpoint state. The checkpoint must never move back into the recorded region,
+    /// otherwise the following rooms replay the recorded run's later rewards again.
+    /// </summary>
+    private static RngSnapshot MergeForward(RngSnapshot? checkpoint, RngSnapshot captured)
+    {
+        if (checkpoint == null)
+            return captured;
+        var keepOldRewards = checkpoint.CounterOf("Rewards", run: false) >
+                             captured.CounterOf("Rewards", run: false);
+        var merged = new RngSnapshot
+        {
+            CardRarityOdds = keepOldRewards ? checkpoint.CardRarityOdds : captured.CardRarityOdds,
+            PotionRewardOdds = keepOldRewards ? checkpoint.PotionRewardOdds : captured.PotionRewardOdds
+        };
+        MergeStreams(checkpoint.PlayerRngKeys, checkpoint.PlayerRngValues,
+            captured.PlayerRngKeys, captured.PlayerRngValues, merged.PlayerRngKeys, merged.PlayerRngValues);
+        MergeStreams(checkpoint.RunRngKeys, checkpoint.RunRngValues,
+            captured.RunRngKeys, captured.RunRngValues, merged.RunRngKeys, merged.RunRngValues);
+        return merged;
+    }
+
+    private static void MergeStreams(List<string> oldKeys, List<RngStateDto> oldValues,
+        List<string> newKeys, List<RngStateDto> newValues,
+        List<string> targetKeys, List<RngStateDto> targetValues)
+    {
+        foreach (var key in newKeys.Distinct())
+        {
+            var newIndex = newKeys.IndexOf(key);
+            if (newIndex < 0 || newIndex >= newValues.Count)
+                continue;
+            var oldIndex = oldKeys.IndexOf(key);
+            var useOld = oldIndex >= 0 && oldIndex < oldValues.Count &&
+                         oldValues[oldIndex].Counter > newValues[newIndex].Counter;
+            targetKeys.Add(key);
+            targetValues.Add(useOld ? oldValues[oldIndex] : newValues[newIndex]);
+        }
+    }
+
+    private static Dictionary<string, string>? Counters(RngSnapshot snapshot)
+    {
+        if (snapshot.PlayerRngKeys.Count == 0 && snapshot.RunRngKeys.Count == 0)
+            return null;
+        var details = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < snapshot.PlayerRngKeys.Count && i < snapshot.PlayerRngValues.Count; i++)
+            details[snapshot.PlayerRngKeys[i]] = snapshot.PlayerRngValues[i].Counter.ToString();
+        for (var i = 0; i < snapshot.RunRngKeys.Count && i < snapshot.RunRngValues.Count; i++)
+            details["run:" + snapshot.RunRngKeys[i]] = snapshot.RunRngValues[i].Counter.ToString();
+        return details;
     }
 
     internal static void ApplyForRelic(RunState run, Player player, string relicId)
@@ -58,6 +185,7 @@ internal static class RngOverrides
         var node = plan.TakeRelicRng(relicId, key);
         if (node == null)
             return;
+        RememberSequenceEndBeforeReplay(run, player, relicId);
         Apply(run, player, node.Snapshot);
         ReviewLog.Override(run, "relic_rng", null, relicId, "遗物获取前随机数覆写");
         ReviewRuntime.Persist(run);

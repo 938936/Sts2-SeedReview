@@ -5,6 +5,169 @@
 
 ---
 
+## 2026-12-09 序列结束检查点被遗物随机数恢复倒回，精英奖励继续复现原局
+
+### 现象
+
+- 同样的原局记录再次复盘：第 3 个精英的卡牌奖励等于原局**第 5 个小怪**，第 4/5 个精英几乎等于原局**第 1/2 个精英**。
+- 问题日志：`1796740406_32N8NF5MP4NH_1796749394`。
+- `save-016.json`（1 幕 10 楼宝箱）里可以同时看到：
+  - `sequence_end` 应用了检查点 `Rewards=150`；
+  - 紧接着 `relic_rng WAR_PAINT` 恢复了录制遗物快照；
+  - 离开房间时 `sequence_end_capture` 写回 `Rewards=49 / Shops=42 / NonCombatGeneration=3 / UpFront=122 / Niche=7 / TreasureRoomRelics=2`，正好是原局 11 楼小怪进入时的状态。
+- 之后所有未覆写房间都从 49 开始：3 个精英依次生成原局 5 楼小怪（49）、1 个精英（61≈60）、2 个精英（74）的奖励。
+
+### 根因
+
+- 检查点只在“进入无录制节点的房间”时应用、在“离开房间”时回填；但房间内部还可能发生**录制节点恢复**：宝箱遗物（`ApplyForRelic`）会把随机数倒回录制对局取遗物时的位置。
+- 该倒回发生在检查点应用之后、房间退出之前，于是退出回填把**倒回后的**状态写进了检查点，检查点从此落在录制区间内部，后续房间继续复用原局奖励。
+- 同类风险也存在于“无录制节点房间内的录制事件 / 录制遗物”等嵌套场景。
+
+### 修复
+
+- `Code/Review/RngOverrides.cs`
+  - 新增 `RememberSequenceEndBeforeReplay`：任何录制节点恢复（事件、战斗/精英/Boss/商店、遗物）之前，如果当前房间正在使用检查点，先把**倒回前**的随机数写回检查点并停止该房间的回填（日志 `sequence_end_hold`）。
+  - `OnRoomExit` 的回填改为 `MergeForward`：逐条随机流比较 counter，只允许向前推进；如果房间结束时某条流反而落后于检查点（例如内部又发生了恢复），保留检查点值。稀有度/药水掉率跟随 `Rewards` 的取舍。
+- 仍然保持：录制节点恢复只影响“这一次生成”，不会污染检查点链。
+
+### 验证要点
+
+用同一份原局记录开随机数覆写复盘，连续 8 场普通战斗（第 1–5 场复现原局 2/4/8/9/11 楼奖励），在第 6 场（无录制节点）用控制台获得录制过的遗物 `VAMBRACE` 触发倒回：
+
+- `save-008.json`（7 楼）依次出现 `sequence_end`（150）→ `sequence_end_hold RELIC.VAMBRACE`（Rewards 150、Niche 78）→ `relic_rng RELIC.VAMBRACE`；该房间**没有** `sequence_end_capture`。
+- 8 楼 `sequence_end` 仍用 150 起算，奖励为 `UNTOUCHABLE / PREDATOR / SLICE`（新内容），退出时回填 161。
+- 9 楼 `sequence_end` 从 161 起算，奖励继续为新内容；不再出现“精英复现原局小怪/精英奖励”。
+
+### 已知限制
+
+- 录制节点恢复期间该房间的随机消耗不会进入检查点链（检查点保留倒回前状态），因此未覆写房间之间可能少算这一次恢复相关的抽取；结果仍然确定、可读档延续。
+- 同前：检查点会覆写白名单内所有随机流。
+
+---
+
+## 2026-12-09 序列结束随机数改为跨节点回填的检查点，遗物奖励改用奖励序列覆写
+
+### 现象
+
+- 上一版修复（`stream_skip`）只在“当前随机数仍在录制区间内”时一次性跳过录制尾部：每个未覆写节点都从**固定的**末端状态重新开始，节点之间的消耗不连续；读档后也无法区分“本节点是否使用过末端状态”。
+- 直接获取奖励的遗物（古代遗物、星系仪等）在「随机数覆写」模式下只依赖随机数复现奖励，遗物获得时点与录制不同就会给出不同的牌/药水；「小邮箱」`TINY_MAILBOX`、「捕梦网`DREAM_CATCHER`」在休息处可以**反复**触发奖励，之前完全没有支持。
+
+### 根因
+
+- 随机数覆写按房间恢复快照，恢复后奖励生成继续向后消费随机流；录制数据用完后如果不显式切换随机流，就会顺着原局后面的位置继续，复现原局更靠后的奖励。
+- 单纯“跳过一次”不满足需求：未覆写节点之间需要像正常对局一样**首尾相接**，否则同一个节点反复从同一起点生成，读档后还可能重复。
+- 遗物奖励的内容已经在详细记录里（`CardReward.Populate` / `PotionReward.Populate` 会记录），但记录时没有区分“这条奖励来自遗物”，计划里也没有对应序列；休息处遗物的奖励甚至没有进入任何序列（休息处没有 Monster/Elite 等分类）。
+
+### 修复
+
+1. 序列结束随机数（检查点）
+
+   - `Code/Models/ReviewModels.cs`
+     - `RngSnapshot.Advance(draws)`：把快照里每条随机流各抽取 `draws` 次。
+     - `ReviewPlan.SequenceEndDraws = 64`、`SequenceEndRng`、`SequenceEndActive`。
+     - `LastNodeSnapshot()`：旧计划缺少检查点时，取 act/floor 最大的节点快照兜底。
+   - `Code/Review/PlanBuilder.cs`
+     - `SetSequenceEnd`：以录制对局**最后一个节点**的快照为基础，每条随机流各抽取 64 次，写入 `SequenceEndRng`。
+   - `Code/Review/RngOverrides.cs`
+     - `ApplySequenceEnd`：进入**没有录制节点**的房间（某类序列耗尽、原记录没有该事件、休息处/宝箱等无奖励序列的房间）时，用 `SequenceEndRng` 覆写随机数，并标记 `SequenceEndActive`。
+     - `OnRoomExit`：离开该房间时把当前随机数回填到 `SequenceEndRng`（`RngSnapshot.Capture`），然后清空标记。挂在 `RunManager.RoomExited` 上，保证在下一个房间进入覆写之前完成。
+     - 进入有录制节点的房间时清空 `SequenceEndActive`，避免回填覆盖检查点。
+   - `Code/Review/ReviewRuntime.cs`：复盘启动/读档时调用 `EnsureSequenceEnd()`，旧计划与读档都能拿到检查点。
+   - 日志：`sequence_end`（应用检查点，`Details` 为各流 counter）与 `sequence_end_capture`（回填检查点）。
+
+2. 遗物直接奖励序列
+
+   - `Code/Review/DirectRewardRelics.cs`
+     - `OffersRewards`：通过 `RewardsCmd.OfferCustom` 直接给奖励的遗物（玻璃眼、万花筒、失落的箱子、星系仪、坩埚）。
+     - `UponPickup`：原版历史复盘用到的“获得时给奖励”遗物。
+     - `Repeated`：`TINY_MAILBOX`、`DREAM_CATCHER`——可反复触发，每次触发消费该遗物序列的下一项。
+   - `Code/Models/ReviewModels.cs`：`DetailedNodeRecord.RelicTriggers`（`RelicRewardTrigger`：RelicId + 卡牌组 + 药水槽），记录“这个节点上某遗物给出的奖励”。
+   - `Code/Records/RunRecorder.cs`
+     - `ActiveRelicRewardId`：`RelicCmd.Obtain` 时标记正在给奖励的遗物；`CardReward` / `PotionReward` 记录时把奖励归到 `RelicTriggers`，不再混进房间的卡牌/药水序列。
+   - `Code/Review/RelicRewardSource.cs` + `Code/Patches/GamePatches.cs`
+     - `RewardsCmd.OfferCustom` Prefix：把它发放的奖励实例标记为当前遗物（一次性，随后清空），避免影响同一房间后续的奖励。
+     - `Hook.ModifyRestSiteHealRewards` Postfix：对比调用前后新增的奖励，按类型归给小邮箱（药水）或捕梦网（卡牌）。
+   - `Code/Review/PlanBuilder.cs`：`PopulateRelicTriggers` 按节点顺序汇总到 `plan.Relics`；同一遗物的多条记录按触发顺序排队，记录数据优先于原版历史推断。
+   - `Code/Review/RewardOverrides.cs`
+     - 随机数覆写模式下，只对**被标记来源**的遗物奖励使用奖励序列覆写（`RelicRecordFor`），房间自身的奖励仍交给随机数。
+     - 原版奖励覆写模式保持原逻辑（事件 → 遗物 → 战斗）。
+
+### 验证要点
+
+1. 序列结束检查点（同一份原局记录，控制台连续 `fight`）：
+   - 前 5 场普通战斗仍逐条复现原局 2/4/8/9/11 楼奖励。
+   - 第 6 场（无录制节点）`save-XXX.json` 出现 `sequence_end`，`Rewards` counter = 录制末节点 86 + 64 = 150；离开房间时 `sequence_end_capture` 回填为 161。
+   - 第 7 场 `sequence_end` 的起始 counter 正是第 6 场回填的 161，奖励继续是新内容（不再复现原局精英）。
+2. 遗物奖励（`TINY_MAILBOX` + `DREAM_CATCHER` 休息处触发）：
+   - 录制运行在休息处的 `RelicTriggers` 中记录 `RELIC.DREAM_CATCHER`（1 组卡牌）与 `RELIC.TINY_MAILBOX`（2 瓶药水）。
+   - 用该记录开「随机数覆写」复盘，在同样的休息处休息：
+     - 随机数实际生成的是 `SPEEDSTER / ANTICIPATE / OUTBREAK`，`overrides` 记录 `card_reward SPEEDSTER,ANTICIPATE,OUTBREAK -> SUCKER_PUNCH,LEG_SWEEP,CALCULATED_GAMBLE`；
+     - `potion_reward -> POTION.SKILL_POTION`、`potion_reward -> POTION.POWDERED_DEMISE`；
+     - 游戏内奖励界面显示的牌与药水与录制一致。
+
+### 已知限制
+
+- 检查点会同时覆写白名单里的所有随机流（含 `UpFront` / `Niche` / `TreasureRoomRelics`）：未覆写房间之后的非奖励内容按检查点推进，可能与种子自然推进不同，但结果确定且可读档延续。
+- 休息处遗物奖励只在玩家**选择休息**时出现；锻造/回忆不触发，记录中也不会有对应 `RelicTriggers`。
+- 通过控制台或其它 Mod 直接塞进牌组的奖励不会经过 `CardReward` / `PotionReward`，不在记录范围内。
+
+---
+
+## 2026-12-08 随机数覆写复盘在录制数据耗尽后复用原局尾部奖励
+
+> 该版本用 `stream_skip` 一次性跳过录制尾部；后续版本改为“序列结束随机数”检查点，见上一条。
+
+### 现象
+
+- 用「随机数覆写」模式复盘时，录制数据用完之后，后续房间的奖励与原局**更靠后的节点**完全相同：
+  - 复盘对局第 5 个普通战斗的卡牌奖励与被复盘对局的第 1 个精英完全相同。
+  - 复盘对局第 4 个精英的卡牌奖励与被复盘对局的第 2 个精英完全相同。
+- 问题日志：`1796740406_32N8NF5MP4NH_1796740873`（原局 `12f8cf2d…` 在 1 幕 Boss 后结束，复盘对局一路打到 3 幕）。
+- `save-XXX.json` 的 `overrides` 里，2 幕 20 楼之后**没有**任何 `room_rng` 记录，说明序列确实已经耗尽，但奖励仍然重复。
+
+### 根因
+
+- 原局计划的 `Rewards` 流节点计数为：2 楼 0、4 楼事件战斗 13、8 楼 24、9 楼 37、11 楼 49、12 楼精英 60、15 楼精英 74、Boss 86。
+- 复盘对局在 2 幕 19 楼（第 5 个普通战斗）消费掉最后一怪物节点 `Monster@11`，快照把 `Rewards` 恢复到 49；奖励生成消耗 11 次抽取后停在 **60**，正好等于原局**第一个精英**进入时的状态。
+- 2 幕 20 楼（第 6 个普通战斗）已经没有怪物节点，于是按当前随机流自然生成 —— 起点就是原局第一个精英的位置，奖励因此等于原局精英 1；之后宝箱把计数推到 74（原局第二个精英进入时的状态），2 幕 25 楼精英又复现了原局精英 2 的奖励。
+- 换句话：随机数覆写是“恢复快照后让奖励自然消费随机流”，随机流会顺着原局的后续位置前进；序列耗尽只是**停止恢复**，并没有让随机流离开录制区间。
+
+### 修复
+
+1. `Code/Models/ReviewModels.cs`
+   - `ReviewPlan.RecordedStreamEnds()`：汇总计划里所有快照（房间、事件、遗物节点）中每条随机流的最高 `counter`，即“录制区间的末端”。结果按 `P:{PlayerRngType}` / `R:{RunRngType}` 缓存，`CloneForNewRun()` 时清空。
+
+2. `Code/Review/RngOverrides.cs`
+   - 新增 `SkipRecordedTail`：房间没有可消费的录制节点时（某类序列耗尽，或原记录里没有该事件），把奖励相关玩家随机流（`Rewards` / `Shops` / `NonCombatGeneration`）推进到 `末端 + 64` 次抽取之后再生成奖励。
+   - 只有当前计数仍在录制区间内（`current <= end`）时才推进；已经越过录制区间时不做任何事。
+   - 64 是余量：原局最后一个节点生成奖励还会消费约 10~20 次抽取，直接跳到末端仍会复用最后一条奖励。
+   - 每次推进记录 `stream_skip` 覆写日志，`Details` 保存每条流的前后计数（例如 `Rewards: 60->150`）。
+   - 只推进玩家奖励流：运行级随机流（`UpFront`、`Niche`、`TreasureRoomRelics`）与房间类型判定无关奖励复用，保持不动以免影响其他内容。
+
+### 验证要点
+
+用同一份原局记录（`12f8cf2d…`）开随机数覆写复盘，连续用控制台 `fight` 触发 7 场普通战斗：
+
+| 战斗 | 恢复节点 | 卡牌奖励 | 结果 |
+|------|----------|----------|------|
+| 1 | `Monster@2`（counter 0） | ACCURACY / LEADING_STRIKE / RICOCHET | 与原局一致 |
+| 2 | `Monster@4`（counter 13） | SLICE / RICOCHET / STRANGLE | 与原局一致 |
+| 3 | `Monster@8`（counter 24） | （未读取，直接进入下一场） | 序列正常推进 |
+| 4 | `Monster@9`（counter 37） | RICOCHET / DODGE_AND_ROLL / TACTICIAN | 与原局一致 |
+| 5 | `Monster@11`（counter 49） | TACTICIAN / REFLEX / DODGE_AND_ROLL | 与原局一致 |
+| 6 | 无（序列耗尽） | UNTOUCHABLE / PREDATOR / SLICE | 不再复现原局精英 1 的 PREDATOR / SKEWER / ANTICIPATE |
+| 7 | 无 | SUCKER_PUNCH / DAGGER_SPRAY / INFINITE_BLADES | 继续为新内容 |
+
+- `save-008.json` 的 `overrides` 出现 `stream_skip`，`Details` 为 `Rewards: 60->150`、`Shops: 42->106`、`NonCombatGeneration: 3->67`；第 7 场（`save-009.json`）`Rewards` 已到 161，不再重复跳过。
+- 事件路径同样处理：进入原记录里没有的事件时也会跳过录制区间，事件奖励不再复用原局后续战斗奖励。
+
+### 已知限制
+
+- 跨幕继续消费录制条目时（本例第 5 个普通战斗已在 2 幕，却回放 1 幕 11 楼的快照），卡牌稀有度 odds 也会按录制值恢复，因此该房间的奖励质量仍是原局 1 幕的水平。这是“按类别顺序回放”的既有语义，本次不改变。
+- 跳过录制区间后使用的是当前随机流：结果确定，但不再对应原局任何节点。
+
+---
+
 ## 2026-12-08 随机数覆写模式下连续问号节点全部变成战斗
 
 ### 现象

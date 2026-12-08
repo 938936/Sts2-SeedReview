@@ -303,6 +303,9 @@ SeedReview/
   - 按事件 ID + 选项键匹配
 - `RelicRewardRecord`
   - 按遗物 ID 匹配
+  - `CardGroups` / `PotionSlots` 是**队列**：可重复触发的遗物（小邮箱、捕梦网）每次触发消费下一项
+- `RelicRewardTrigger`（详细记录中）
+  - 单个节点上某遗物直接给出的奖励（`RelicId` + 卡牌组 + 药水槽）
 
 ### 4.4 复盘计划
 
@@ -398,19 +401,48 @@ RunManager.EnterRoomInternal Prefix
   │
   ├── 战斗/精英/Boss/商店：取对应 RngNodeSequence 首项
   ├── 事件：按事件 ID 取 EventRngNodes
-  └── 恢复 PlayerRng / RunRng / PlayerOdds
+  ├── 取不到节点（序列耗尽 / 原记录没有该事件 / 休息处等）
+  │     └── ApplySequenceEnd：用 SequenceEndRng 覆写随机数，并标记 SequenceEndActive
+  └── 取到节点：清空 SequenceEndActive，恢复 PlayerRng / RunRng / PlayerOdds
         │
         ▼
 房间内容自然生成
 
+RunManager.RoomExited
+  │
+  └── OnRoomExit：SequenceEndActive 为真时，把当前随机数并入检查点
+        （逐流只前进不回退；在下一个房间进入覆写之前完成，形成首尾相接的检查点）
+
+任意录制节点恢复之前（事件 / 战斗 / 商店 / 遗物）
+  │
+  └── RememberSequenceEndBeforeReplay：房间正在使用检查点时，先把倒回前的状态
+        写回检查点并停止本房间的回填（日志 sequence_end_hold）
+
 RelicCmd.Obtain Prefix
   │
-  └── 按遗物 ID 取 RelicRngNodes 并恢复随机数
+  └── 按遗物 ID 取 RelicRngNodes 并恢复随机数；
+      遗物如果有记录的直接奖励序列，同时激活奖励覆写
 ```
 
 > 随机数覆写依赖录制时的随机状态。若被复盘的对局本身是“奖励序列覆写”复盘，
 > 其奖励可能并非当时随机数自然生成的结果；因此详细记录会保存 `IsReview` /
 > `ReviewMode`，再次复盘时强制沿用原复盘方式，而不是改换模式。
+
+> 恢复快照只是把随机流放回原局的某个位置，之后奖励生成会照常向后消费，因此
+> 随机流会“路过”原局后续节点。检查点 `SequenceEndRng` 以录制对局最后一个节点
+> 为基准、每条流各抽取 64 次，专门用于“没有录制数据”的房间：进入时覆写、
+> 离开时回填（逐流只前进不回退），未覆写节点之间因此首尾相接，不会复现原局
+> 尾部奖励，也不会因为反复从同一起点生成而重复。房间内部如果又发生了录制节点
+> 恢复（典型是宝箱/精英遗物的 `ApplyForRelic`），会在倒回前先用
+> `sequence_end_hold` 把状态写回检查点，避免把倒回后的状态带回链上。日志中的
+> `sequence_end` / `sequence_end_hold` / `sequence_end_capture` 记录了每次覆写、
+> 保留和回填的 counter。
+
+> 遗物直接奖励（古代遗物、星系仪、小邮箱、捕梦网等）在两种模式下都优先使用
+> 奖励序列：`DetailedNodeRecord.RelicTriggers` 记录每个节点上某遗物给出的卡牌/
+> 药水，`PlanBuilder.PopulateRelicTriggers` 汇总成 `ReviewPlan.Relics`（可重复
+> 触发的遗物按顺序排队）。随机数覆写模式下只覆写“被标记来源”的遗物奖励，
+> 房间自身的奖励仍然交给随机数。
 
 ### 5.4 自动记录
 
@@ -520,9 +552,10 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 
 ### 新增一个会直接给卡牌/药水的遗物
 
-1. 在 `PlanBuilder.TrackedRelicRewards` 加入遗物 ID。
-2. 确认遗物通过 `RelicCmd.Obtain` 获得；`RewardOverrides` 会启用对应奖励表。
-3. 如果遗物走特殊界面而不是 `CardReward` / `PotionReward`，需要额外补丁。
+1. 在 `DirectRewardRelics` 的对应集合里加入遗物 ID（`OffersRewards` / `Repeated` / `UponPickup`）。
+2. 确认遗物通过 `RelicCmd.Obtain` 获得；如果它用 `RewardsCmd.OfferCustom` 发放奖励，记录和覆写会自动生效。
+3. 可重复触发的遗物需要能被来源标记：要么走 `OfferCustom`，要么像休息处遗物一样在对应 Hook 里用 `RelicRewardSource.Tag` 标记新增的奖励实例。
+4. 如果遗物走特殊界面而不是 `CardReward` / `PotionReward`，需要额外补丁。
 
 ### 新增需要记录的随机流
 
@@ -552,4 +585,7 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 - 旧版详细记录没有商店遗物库存、送货员补货和星系仪奖励字段，需要重新记录。
 - 事件未选择选项的奖励无法在不重新生成的情况下观测。
 - 水晶球占卜事件按要求不覆写。
+- 随机数覆写模式下，计划节点按“类别顺序”消费：跨幕仍会消费前一幕剩余的快照，此时稀有度 odds 也按快照恢复。
+- 计划节点耗尽或遇到原记录之外的事件/休息处后，随机数改为使用“序列结束随机数”检查点（`sequence_end`），离开该房间时回填（`sequence_end_capture`），后续奖励不再复现原局尾部节点。
+- 检查点会覆写白名单里的所有随机流，未覆写房间之后的非奖励内容按检查点推进，可能与种子自然推进不同。
 - 详细记录的自动恢复依赖同一 Mod 组合和游戏版本。
