@@ -155,7 +155,8 @@ public sealed class RngSnapshot
 public static class RewardRngPolicy
 {
     // Only RNG streams that influence out-of-combat rewards and shops are replayed.
-    // Combat shuffle / card generation / targeting streams are intentionally excluded.
+    // Combat shuffle / card generation / targeting streams and the unknown-map-point room
+    // type stream are intentionally excluded.
     public static readonly MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType[] PlayerRngKeys =
     [
         MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType.Rewards,
@@ -166,7 +167,12 @@ public static class RewardRngPolicy
     public static readonly MegaCrit.Sts2.Core.Entities.Rngs.RunRngType[] RunRngKeys =
     [
         MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UpFront,
-        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UnknownMapPoint,
+        // UnknownMapPoint must NOT be replayed: question-mark rooms are rolled in
+        // RunManager.EnterMapPointInternal *before* EnterRoomInternal, and each snapshot is
+        // captured after that roll. Restoring it at room entry rewinds the stream whenever the
+        // player takes a different path, so every following question mark rolls the same value
+        // (often a monster). Its only consumer is the room-type roll, so replaying it is not
+        // needed for reward fidelity.
         MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.Niche,
         MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.TreasureRoomRelics
     ];

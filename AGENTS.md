@@ -56,6 +56,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
   - 已选追加牌会被历史记录写在首位，拆分时不能只看末尾。
 - 从 RitsuLib 设置页启动对局前必须调用 `UiHelpers.CloseRitsuSettingsOverlay()`；只 `Hide()` 子菜单会留下 `_fixedBackdrop` 黑屏遮罩。
 - 随机数覆写只恢复奖励相关随机流；**不要**恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi`。
+- **不要**恢复 `RunRngType.UnknownMapPoint`：问号节点房间类型在 `RunManager.EnterMapPointInternal` 中、`EnterRoomInternal` 之前就已判定，节点快照记录的是判定后的状态；恢复它会在路线变化时把随机流倒回同一位置，导致后续问号节点反复判定成战斗。`RngOverrides.Apply` 会按 `RewardRngPolicy` 过滤旧存档里的多余随机流。
 - 序列消费必须用分配键（`roomKey:kind:ordinal`）并持久化；读档后不能重复推进 `Next`。
   每次覆写/推进后调用 `ReviewRuntime.Persist(run)`。
 - `ReviewLog.SaveRun` / `Override` 只在 `ReviewRuntime.IsActive` 时写日志；不要污染上一局复盘日志。

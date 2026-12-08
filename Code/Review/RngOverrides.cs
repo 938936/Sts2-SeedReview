@@ -70,16 +70,22 @@ internal static class RngOverrides
             var playerRng = new SerializablePlayerRngSet { Seed = player.PlayerRng.Seed };
             for (var i = 0; i < snapshot.PlayerRngKeys.Count && i < snapshot.PlayerRngValues.Count; i++)
             {
-                if (Enum.TryParse<PlayerRngType>(snapshot.PlayerRngKeys[i], out var key))
-                    playerRng.Rngs[key] = snapshot.PlayerRngValues[i].ToSerializable();
+                if (!Enum.TryParse<PlayerRngType>(snapshot.PlayerRngKeys[i], out var key))
+                    continue;
+                if (!RewardRngPolicy.PlayerRngKeys.Contains(key))
+                    continue;
+                playerRng.Rngs[key] = snapshot.PlayerRngValues[i].ToSerializable();
             }
             player.PlayerRng.LoadFromSerializable(playerRng);
 
             var runRng = new SerializableRunRngSet { Seed = run.Rng.StringSeed };
             for (var i = 0; i < snapshot.RunRngKeys.Count && i < snapshot.RunRngValues.Count; i++)
             {
-                if (Enum.TryParse<RunRngType>(snapshot.RunRngKeys[i], out var key))
-                    runRng.Rngs[key] = snapshot.RunRngValues[i].ToSerializable();
+                if (!Enum.TryParse<RunRngType>(snapshot.RunRngKeys[i], out var key))
+                    continue;
+                if (!RewardRngPolicy.RunRngKeys.Contains(key))
+                    continue;
+                runRng.Rngs[key] = snapshot.RunRngValues[i].ToSerializable();
             }
             run.Rng.LoadFromSerializable(runRng);
 

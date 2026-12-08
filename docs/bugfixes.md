@@ -5,6 +5,35 @@
 
 ---
 
+## 2026-12-08 随机数覆写模式下连续问号节点全部变成战斗
+
+### 现象
+
+- 使用「随机数覆写」模式复盘时，连续进入多个问号节点，全部判定为战斗房间；被复盘的原始对局中这些问号节点是事件。
+- 问题日志：`1796730639_1ZQG6S6BVHFN_1796732739`；原局（`1796730639...bf5bdf...`）1 层 4 楼问号节点为 `EVENT.WUPPY_IN_TROUBLE`，复盘对局 4/5/6 楼问号节点依次变成 `SLUDGE_SPINNER_WEAK`、`CORPSE_SLUGS_NORMAL`、`SEAPUNK_NORMAL`。
+
+### 根因
+
+- 问号节点的房间类型在 `RunManager.EnterMapPointInternal` 中、`EnterRoomInternal` 之前由 `RunRng.UnknownMapPoint` 判定（`UnknownMapPointOdds.Roll`）。
+- 本 Mod 的随机数快照在 `EnterRoomInternal` Prefix 记录，即**判定之后**的状态；`RngOverrides` 又把 `UnknownMapPoint` 列入白名单，在每个房间入口恢复。
+- 复盘时玩家走了与原局不同的路线：3 楼在原局是商店，复盘时选了战斗节点。战斗节点不在原局序列中，于是按顺序消费到了原局 5 楼的快照（`UnknownMapPoint` 仍停在判定后的 `counter=1` 状态）。
+- 之后每个战斗房间都恢复同一个 `UnknownMapPoint` 状态，问号节点用同一状态反复掷出同一个随机数；该随机数刚好落在怪物区间，于是一连串问号节点全部变成战斗。
+
+### 修复
+
+- `RewardRngPolicy.RunRngKeys` 移除 `RunRngType.UnknownMapPoint`，不再记录/恢复问号节点房间类型随机流（其唯一消费者就是房间类型判定，与奖励无关）。
+- `RngOverrides.Apply` 按白名单过滤快照中的随机流，旧记录里已经保存的 `UnknownMapPoint` 也不会被恢复。
+- 问号节点的房间类型恢复为由当前随机数与进度自然判定；路线与原局一致时结果仍与原局相同，路线变化时则可能不同，但不会再被反复倒回同一个随机数。
+
+### 验证要点
+
+1. 用包含 `UnknownMapPoint` 快照的旧详细记录开始随机数覆写复盘，`floors.jsonl` / `save-XXX.json` 中不再出现 `UnknownMapPoint` 的恢复。
+2. 复盘时走与原局不同的路线，进入问号节点应正常出现事件/商店/宝箱等，不再连续判定为战斗。
+3. 按原局路线复盘时，问号节点结果与 `review-start.json` 中记录一致。
+4. 奖励（卡牌/药水/商店/遗物）仍与原局一致，`godot.log` 无 SeedReview 异常。
+
+---
+
 ## 2026-12-08 主菜单快捷入口、历史记录分页/导出与列表布局
 
 ### 现象

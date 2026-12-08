@@ -165,7 +165,6 @@ SeedReview/
 - `PlayerRngType.Shops`
 - `PlayerRngType.NonCombatGeneration`
 - `RunRngType.UpFront`
-- `RunRngType.UnknownMapPoint`
 - `RunRngType.Niche`
 - `RunRngType.TreasureRoomRelics`
 - 卡牌稀有度与药水掉率进度
@@ -179,6 +178,7 @@ SeedReview/
 - 战斗目标选择
 - 战斗能量费用
 - 怪物 AI
+- `RunRngType.UnknownMapPoint`（问号节点的房间类型在 `EnterRoomInternal` 之前就已判定，快照是判定后的状态；恢复它会在走不同路线时把随机流倒回去，导致后续问号节点反复判定成同一种房间）
 
 这样可以保证奖励相关随机数被复现，同时不破坏战斗内随机性。
 
