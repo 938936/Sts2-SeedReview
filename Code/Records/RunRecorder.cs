@@ -51,6 +51,7 @@ internal static class RunRecorder
             GameMode = (int)run.GameMode,
             IsCustom = run.IsCustomGame,
             StartTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ProfileId = CurrentProfileId(),
             IsReview = ReviewRuntime.IsActive,
             ReviewMode = ReviewRuntime.Plan?.Mode,
             Acts = run.Acts.Select(a => a.Id.ToString()).ToList(),
@@ -74,6 +75,8 @@ internal static class RunRecorder
             return;
         }
         Current.Completed = false;
+        if (Current.ProfileId <= 0)
+            Current.ProfileId = CurrentProfileId();
         if (ReviewRuntime.IsActive)
         {
             // Defensive: records written before the IsReview/ReviewMode fields existed still
@@ -293,8 +296,32 @@ internal static class RunRecorder
             return;
         Current!.StartTime = save.StartTime;
         Current.Seed = save.SerializableRng?.Seed ?? Current.Seed;
+        if (Current.ProfileId <= 0)
+            Current.ProfileId = CurrentProfileId();
         Current.BuildId = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "";
         RecordStore.Save(Current);
+    }
+
+    /// <summary>
+    /// Records the room type rolled for a question-mark map point. Called right after
+    /// <c>UnknownMapPointOdds.Roll</c>, so review runs also record the type they forced and stay
+    /// replayable.
+    /// </summary>
+    internal static void UnknownRoomType(RunState run, string roomType)
+    {
+        if (!Recording || string.IsNullOrWhiteSpace(roomType))
+            return;
+        var act = run.CurrentActIndex + 1;
+        // The history entry is appended after the roll, so the upcoming floor is TotalFloor + 1.
+        var floor = run.TotalFloor + 1;
+        if (Current!.UnknownRoomTypes.Any(e => e.Act == act && e.Floor == floor))
+            return;
+        Current.UnknownRoomTypes.Add(new UnknownRoomEntry
+        {
+            Act = act,
+            Floor = floor,
+            RoomType = roomType
+        });
     }
 
     internal static void Finish(SerializableRun save, bool victory, bool abandoned)
@@ -310,6 +337,10 @@ internal static class RunRecorder
         record.Seed = save.SerializableRng?.Seed ?? record.Seed;
         record.BuildId = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "";
         record.Completed = true;
+        record.Victory = victory;
+        record.Abandoned = abandoned;
+        if (record.ProfileId <= 0)
+            record.ProfileId = CurrentProfileId();
         RecordStore.Save(record);
         var fromDisk = !ReferenceEquals(record, Current);
         Log.Info($"SeedReview: detailed recording finished seed={record.Seed} nodes={record.Nodes.Count} " +
@@ -335,6 +366,19 @@ internal static class RunRecorder
         CurrentNode = null;
         _currentOptionKey = null;
         _currentEventId = null;
+    }
+
+    private static int CurrentProfileId()
+    {
+        try
+        {
+            return SaveManager.Instance?.CurrentProfileId ?? 0;
+        }
+        catch
+        {
+            // Profile may not be initialized yet (for example during early startup).
+            return 0;
+        }
     }
 
     private static EventOptionRecord? FindOption()

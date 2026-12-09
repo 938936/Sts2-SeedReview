@@ -94,6 +94,7 @@ internal static class ReviewRuntime
             RoomType.Elite => "Elite",
             RoomType.Boss => "Boss",
             RoomType.Shop => "Shop",
+            RoomType.Treasure => "Treasure",
             _ => ""
         };
     }

@@ -116,6 +116,7 @@ internal static class ReviewLog
                     card = ReviewRuntime.Plan.CardSequences.Select(s => new { s.Key, s.Next, s.Assignments }),
                     potion = ReviewRuntime.Plan.PotionSequences.Select(s => new { s.Key, s.Next, s.Assignments }),
                     rng = ReviewRuntime.Plan.RngSequences.Select(s => new { s.Key, s.Next, s.Assignments }),
+                    unknown_rooms = new { ReviewRuntime.Plan.UnknownRooms.Next, ReviewRuntime.Plan.UnknownRooms.Assignments },
                     event_rng = new { ReviewRuntime.Plan.NextEventRng, ReviewRuntime.Plan.EventRngAssignments },
                     relic_rng = new { ReviewRuntime.Plan.NextRelicRng, ReviewRuntime.Plan.RelicRngAssignments }
                 },

@@ -6,10 +6,12 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
+using MegaCrit.Sts2.Core.Odds;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
@@ -117,6 +119,150 @@ internal static class EventBeginPatch
         {
             Log.Warn($"SeedReview: could not record event options: {error.Message}");
         }
+    }
+}
+
+[HarmonyPatch(typeof(UnknownMapPointOdds), nameof(UnknownMapPointOdds.Roll))]
+internal static class UnknownMapPointRollPatch
+{
+    // Roll is synchronous and is never re-entered, so a single pending entry is enough to carry
+    // the consumed decision from Prefix to Postfix.
+    private static UnknownRoomEntry? _pending;
+
+    /// <summary>
+    /// Consumes the next recorded question-mark room type that is still legal under the current
+    /// relics / cards / modifiers / route blacklist. When no legal recorded entry remains, the
+    /// node-type stream is restored from the sequence-end checkpoint before the roll runs.
+    /// </summary>
+    private static void Prefix(UnknownMapPointOdds __instance, IEnumerable<RoomType> blacklist, IRunState runState)
+    {
+        _pending = null;
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null)
+            return;
+        var plan = ReviewRuntime.Plan;
+        if (plan == null || plan.Mode != ReviewMode.DetailedRandom)
+            return;
+
+        HashSet<RoomType> legal;
+        try
+        {
+            legal = LegalRoomTypes(__instance, runState, blacklist);
+        }
+        catch (Exception error)
+        {
+            // If the rule state cannot be read, leave the vanilla roll untouched.
+            Log.Warn($"SeedReview: could not evaluate question-mark room types: {error.Message}");
+            return;
+        }
+
+        try
+        {
+            // The map point history entry is appended after this roll, so the upcoming floor is
+            // TotalFloor + 1.
+            var key = $"unknown:{run.CurrentActIndex}:{run.TotalFloor + 1}";
+            _pending = plan.UnknownRooms.Take(key,
+                entry => Enum.TryParse<RoomType>(entry.RoomType, out var parsed) && legal.Contains(parsed),
+                entry => LogSkipped(run, entry));
+            if (_pending != null)
+                return;
+
+            var player = ReviewRuntime.Player(run);
+            var snapshot = plan.EnsureSequenceEnd();
+            if (player == null || snapshot == null)
+                return;
+
+            plan.SequenceEndActive = true;
+            RngOverrides.ApplyRoomType(run, player, snapshot);
+            ReviewLog.Override(run, "sequence_end_room_type", null, "unknown",
+                "没有可用的合法问号类型，使用序列结束随机数");
+            ReviewRuntime.Persist(run);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: question-mark room type override failed: {error.Message}");
+            _pending = null;
+        }
+    }
+
+    private static void Postfix(ref RoomType __result)
+    {
+        var pending = _pending;
+        _pending = null;
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (pending != null && Enum.TryParse<RoomType>(pending.RoomType, out var recorded))
+        {
+            var original = __result.ToString();
+            __result = recorded;
+            if (run != null)
+            {
+                ReviewLog.Override(run, "unknown_room_type", original, recorded.ToString(),
+                    "问号节点类型覆写（第 x 个问号对应原局第 x 个）", new Dictionary<string, string>
+                    {
+                        ["recorded_act"] = pending.Act.ToString(),
+                        ["recorded_floor"] = pending.Floor.ToString(),
+                        ["room_type"] = pending.RoomType
+                    });
+                ReviewRuntime.Persist(run);
+            }
+        }
+
+        if (run != null)
+            RunRecorder.UnknownRoomType(run, __result.ToString());
+    }
+
+    /// <summary>
+    /// Mirrors the allowed-type computation inside <see cref="UnknownMapPointOdds.Roll"/>:
+    /// remove blacklisted types, apply every relic/card/modifier hook, then drop non-event types
+    /// whose weight is zero or negative. Those types cannot be rolled and must not be forced.
+    /// </summary>
+    private static HashSet<RoomType> LegalRoomTypes(UnknownMapPointOdds odds, IRunState runState,
+        IEnumerable<RoomType> blacklist)
+    {
+        // A brand-new profile gets forced tutorial results before any probability roll happens.
+        // Do not override those either.
+        if (runState.UnlockState.NumberOfRuns == 0)
+        {
+            var unknownCount = runState.MapPointHistory.SelectMany(list => list)
+                .Count(point => point.MapPointType == MapPointType.Unknown);
+            if (unknownCount < 2)
+                return new HashSet<RoomType> { RoomType.Event };
+            if (unknownCount == 2)
+                return new HashSet<RoomType> { RoomType.Monster };
+        }
+
+        var roomTypes = new HashSet<RoomType>
+        {
+            RoomType.Monster,
+            RoomType.Elite,
+            RoomType.Treasure,
+            RoomType.Shop,
+            RoomType.Event
+        };
+        roomTypes.ExceptWith(blacklist);
+        roomTypes = Hook.ModifyUnknownMapPointRoomTypes(runState, roomTypes).ToHashSet();
+        roomTypes.RemoveWhere(type => type switch
+        {
+            RoomType.Monster => odds.MonsterOdds <= 0f,
+            RoomType.Elite => odds.EliteOdds <= 0f,
+            RoomType.Treasure => odds.TreasureOdds <= 0f,
+            RoomType.Shop => odds.ShopOdds <= 0f,
+            _ => false
+        });
+        return roomTypes;
+    }
+
+    private static void LogSkipped(RunState run, UnknownRoomEntry entry)
+    {
+        ReviewLog.Override(run, "unknown_room_type_skip", entry.RoomType, null,
+            "问号类型在当前规则下不可用，顺延到后续类型", new Dictionary<string, string>
+            {
+                ["recorded_act"] = entry.Act.ToString(),
+                ["recorded_floor"] = entry.Floor.ToString(),
+                ["room_type"] = entry.RoomType
+            });
+        Log.Info($"SeedReview: skipping recorded question-mark type {entry.RoomType} " +
+                 $"(act={entry.Act} floor={entry.Floor}) because it is not legal in this run.");
     }
 }
 

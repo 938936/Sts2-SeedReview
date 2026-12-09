@@ -191,6 +191,32 @@ internal static class RngOverrides
         ReviewRuntime.Persist(run);
     }
 
+    /// <summary>
+    /// Restores only the question-mark room-type stream. Called before the room type is rolled,
+    /// never at room entry, so the roll itself consumes the restored stream (which keeps the
+    /// sequence-end checkpoint advancing instead of rolling the same value forever).
+    /// </summary>
+    internal static void ApplyRoomType(RunState run, Player player, RngSnapshot snapshot)
+    {
+        try
+        {
+            var runRng = new SerializableRunRngSet { Seed = run.Rng.StringSeed };
+            for (var i = 0; i < snapshot.RunRngKeys.Count && i < snapshot.RunRngValues.Count; i++)
+            {
+                if (!Enum.TryParse<RunRngType>(snapshot.RunRngKeys[i], out var key))
+                    continue;
+                if (!RewardRngPolicy.RoomTypeRngKeys.Contains(key))
+                    continue;
+                runRng.Rngs[key] = snapshot.RunRngValues[i].ToSerializable();
+            }
+            run.Rng.LoadFromSerializable(runRng);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: room-type RNG override failed: {error}");
+        }
+    }
+
     private static void Apply(RunState run, Player player, RngSnapshot snapshot)
     {
         try

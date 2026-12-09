@@ -5,6 +5,98 @@
 
 ---
 
+## 2026-12-09 问号类型覆写尊重当前遗物/卡牌限制，非法类型顺延
+
+### 现象
+
+- 加入问号类型序列覆写后，如果复盘对局拿到「佛珠手链」`JUZU_BRACELET`、后期「探寻」`DOWSING` 或「黄金罗盘」`GOLDEN_COMPASS` 等限制问号类型的遗物/卡牌，仍可能被强制成原局的战斗/精英/商店等类型，违反当前对局的规则。
+- 例：当前持有「佛珠手链」（问号不会再出普通怪/精英），复盘却按原局序列把下一个问号覆写成 `Monster`。
+
+### 根因
+
+- 原实现只按记录顺序覆写 `RoomType`，没有检查 `Hook.ModifyUnknownMapPointRoomTypes` 过滤后的允许集合，也没有检查 `UnknownMapPointOdds` 当前各类型权重。
+- `UnknownMapPointOdds.Roll` 本身会先剔除地图黑名单、应用遗物/卡牌/修饰器 Hook，并跳过权重为负的类型；直接覆写结果绕过了这些约束。
+
+### 修复
+
+- `Code/Patches/GamePatches.cs`
+  - 新增 `LegalRoomTypes`：按与 `Roll` 相同的规则计算合法集合：
+    - 初始 `Monster / Elite / Treasure / Shop / Event`；
+    - 剔除 `blacklist`（商店黑名单、路线限制等）；
+    - 应用 `Hook.ModifyUnknownMapPointRoomTypes`（黄金罗盘、佛珠手链、探寻等）；
+    - 非事件类型权重大于 0 才保留（`MonsterOdds / EliteOdds / TreasureOdds / ShopOdds`）。
+  - `UnknownRooms.Take` 改为接受合法性判断：不合法项永久跳过并写入 `unknown_room_type_skip`，继续顺延到下一个合法类型。
+  - 若剩余序列中没有合法类型，不再强制覆写，回退到序列结束检查点 + 游戏原版 roll；规则读取失败时完全不动原版结果。
+- `Code/Models/ReviewModels.cs`
+  - `UnknownRoomSequence.Take` 新增重载，支持跳过非法项和回调记录。
+
+### 验证要点
+
+- 持有「佛珠手链」时进入问号：记录中的 `Monster/Elite` 被跳过，出现 `unknown_room_type_skip`，最终房间不是战斗/精英。
+- 持有有效「黄金罗盘」的幕：「Event」以外的记录项被跳过，问号保持事件。
+- 「探寻」进入第 4 个问号前：后续 `Monster/Elite` 被跳过。
+- 没有规则限制时，问号类型仍与记录第 x 个一致。
+- 序列中所有剩余类型都非法时，不出现 `unknown_room_type`，改为原版 roll / `sequence_end_room_type`。
+
+### 已知限制
+
+- 合法集合按 roll **之前**的权重计算，与原版 `Roll` 的判定时机一致；覆写后原版 roll 仍会推进内部赔率和随机流，因此序列耗尽后的分布可能与完全不覆写略有差异。
+- 顺延会永久消费被跳过的记录项；若限制只影响当前幕（如黄金罗盘），后续幕不会再用回这些被跳过的项。
+- 玩家从未完成过对局时，前两个问号按教学规则固定为事件 / 战斗，不会被记录序列强制改成其它类型。
+
+---
+
+## 2026-12-09 随机数覆写新增问号节点类型与宝箱随机数序列；记录页面按存档分页并显示胜负
+
+### 现象
+
+- 「随机数覆写」复盘时，问号节点按当前随机数和进度重新判定，路线一旦不同，问号可能变成战斗/事件/商店，与原局不一致。
+- 宝箱节点没有独立随机数序列，使用序列结束检查点，宝箱遗物稀有度可能与原局宝箱不同。
+- 「使用详细记录复盘」页面只显示「已结束 / 进行中」，无法区分胜利、失败和放弃；所有记录混在一起，难以分辨来自哪个存档。
+
+### 根因
+
+- `RewardRngPolicy` 明确排除了 `RunRngType.UnknownMapPoint`，且问号类型在 `EnterRoomInternal` 之前就已判定；仅恢复随机流还会受到 `UnknownMapPointOdds` 内部累计赔率、当前地图黑名单和遗物/卡牌钩子的影响，不能保证同一结果。
+- `PlanBuilder.Categories` 只有普通/精英/Boss/商店，宝箱节点没有 `RngNodeSequence`，只能走序列结束检查点。
+- `DetailedRunRecord` 没有保存来源存档和胜负；`RunRecorder.Finish` 虽然收到 `victory` / `abandoned`，但没有写入记录。
+
+### 修复
+
+- `Code/Models/ReviewModels.cs`
+  - 新增 `UnknownRoomEntry`、`UnknownRoomSequence`，`DetailedRunRecord.UnknownRoomTypes` 记录原局每次问号 roll 的结果，`ReviewPlan.UnknownRooms` 保存消费进度。
+  - `RewardRngPolicy` 拆分 `RunRngKeys`（房间入口恢复，不含 `UnknownMapPoint`）、`SnapshotRunRngKeys`（快照捕获，含 `UnknownMapPoint`）、`RoomTypeRngKeys`（只在 roll 前恢复）。
+  - `DetailedRunRecord` 新增 `ProfileId`、`Victory`、`Abandoned`。
+- `Code/Patches/GamePatches.cs`
+  - 新增 `UnknownMapPointOdds.Roll` Prefix/Postfix：
+    - 有录制项时按访问顺序消费并在 Postfix 覆写房间类型（第 x 个问号对应原局第 x 个）。
+    - 序列耗尽时不再强制类型，Prefix 用序列结束检查点恢复 `UnknownMapPoint` 流后再自然 roll。
+    - Postfix 把本次结果写入 `RunRecorder`，复盘对局也能再次复盘。
+- `Code/Review/PlanBuilder.cs`
+  - 新增 `Treasure` 分类，`CategoryOf` 识别 `MapPointType.Treasure` 和 `RoomType.Treasure`（含问号开出的宝箱）；宝箱进入时恢复 `TreasureRoomRelics`，遗物稀有度与原局一致。
+  - `PopulateUnknownRooms`：优先使用新记录的 `UnknownRoomTypes`，旧记录按节点 `MapPointType=Unknown` 去重推导（事件接战斗同层只算一次）。
+- `Code/Review/RngOverrides.cs`
+  - 新增 `ApplyRoomType`，只恢复 `UnknownMapPoint`，只在 roll 前调用。
+- `Code/Records/RunRecorder.cs`
+  - `Start` / `Resume` / `OnSave` 写入来源存档；`Finish` 写入胜利/放弃；新增 `UnknownRoomType` 记录问号类型。
+- `Code/UI/RecordPicker.cs`
+  - 新增「全部 / 存档 1·2·3 / 未标记存档」分页；信息中显示来源存档和「进行中 / 胜利 / 失败 / 放弃」，旧记录回退为「已结束」。
+
+### 验证要点
+
+- 同一份详细记录开随机数覆写复盘，连续进入问号：`overrides` 出现 `unknown_room_type`，第 x 个问号类型与原局第 x 个一致。
+- 问号序列耗尽后：`unknown_room_type` 不再出现，改为 `sequence_end_room_type`；连续问号不会反复同一类型。
+- 宝箱节点（含问号宝箱）：`RngSequences` 中 `Treasure` 进度推进，宝箱遗物稀有度与原局一致。
+- 详细记录页面：分页、来源存档和胜负状态显示正确；进行中、胜利、失败、放弃四种状态都能出现。
+- 「奖励序列覆写」模式不受问号类型覆写影响。
+
+### 已知限制
+
+- 问号类型覆写依赖 `UnknownMapPointOdds.Roll`；`RunManager.TryGetRoomTypeForTutorial` 只处理 `Unassigned` 地图点，不影响问号节点。
+- 旧详细记录没有 `UnknownRoomTypes` 时，问号类型序列从节点列表推导；若原局问号事件接战斗，只保留第一层房间类型。
+- 旧详细记录没有 `ProfileId`：会先用 `StartTime` 匹配各存档历史文件名，匹配不到时归入「未标记存档」；没有胜负字段时显示「已结束」。
+
+---
+
 ## 2026-12-09 序列结束检查点被遗物随机数恢复倒回，精英奖励继续复现原局
 
 ### 现象
@@ -187,6 +279,7 @@
 - `RewardRngPolicy.RunRngKeys` 移除 `RunRngType.UnknownMapPoint`，不再记录/恢复问号节点房间类型随机流（其唯一消费者就是房间类型判定，与奖励无关）。
 - `RngOverrides.Apply` 按白名单过滤快照中的随机流，旧记录里已经保存的 `UnknownMapPoint` 也不会被恢复。
 - 问号节点的房间类型恢复为由当前随机数与进度自然判定；路线与原局一致时结果仍与原局相同，路线变化时则可能不同，但不会再被反复倒回同一个随机数。
+- 后续（2026-12-09）改为按记录的问号类型序列覆写房间类型，同时仍不在房间入口恢复 `UnknownMapPoint`；见本页顶部对应记录。
 
 ### 验证要点
 

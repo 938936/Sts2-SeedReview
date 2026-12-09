@@ -261,6 +261,11 @@ seedreview export      # 导出最近复盘日志到 SeedReview/exports
 24. 窗口缩小时，历史记录和详细记录右侧操作按钮仍保持可见（不出现横向滚动）。
 25. 随机数覆写复盘连续打到计划节点耗尽之后：`save-XXX.json` 出现 `sequence_end` / `sequence_end_capture`，后续战斗奖励不再复现原局更靠后的节点，且下一房间的起始计数器等于上一房间回填值。
 26. 拥有「捕梦网」「小邮箱」时在休息处休息：详细记录的休息节点出现 `RelicTriggers`；用该记录开随机数覆写复盘并同样休息，卡牌奖励与两瓶药水按记录覆写（`overrides` 中可见 `card_reward` / `potion_reward`）。
+27. 用随机数覆写复盘连续进入多个问号节点：第 x 个问号的房间类型与原局第 x 个一致（原局出怪则出怪、宝箱则宝箱），`save-XXX.json` 的 `overrides` 中可见 `unknown_room_type`。
+28. 问号类型序列耗尽后继续进入问号：不再出现 `unknown_room_type` 覆写，改为 `sequence_end_room_type`；连续问号不会反复判定成同一房间类型。
+29. 持有「佛珠手链」「探寻」或有效的「黄金罗盘」进入问号：被当前规则禁止的记录类型出现 `unknown_room_type_skip` 并被顺延，不会出现非法房间类型。
+30. 随机数覆写复盘进入宝箱（含问号开出的宝箱）：宝箱遗物稀有度与原局对应宝箱一致，`save-XXX.json` 的 `rng` 分类包含 `Treasure` 且进度推进。
+31. 详细记录选择页面出现「全部 / 存档 1·2·3 / 未标记存档」分页；每条记录显示来源存档和「进行中 / 胜利 / 失败 / 放弃」；正常结束或放弃后重新打开页面，状态正确。
 
 ### 5.6 排障
 
@@ -307,6 +312,8 @@ seedreview export      # 导出最近复盘日志到 SeedReview/exports
 - 序列耗尽或遇到原记录之外的事件时，必须让随机流离开录制区间：改用 `ReviewPlan.SequenceEndRng` 检查点（`RngOverrides.ApplySequenceEnd` / `OnRoomExit`），进入时覆写、离开时回填，否则会依次复现原局更靠后的奖励。
 - 遗物直接奖励（`DirectRewardRelics`）要记录来源（`RelicRewardSource`），详细记录写入 `RelicTriggers`；随机数覆写模式下也要用奖励序列覆写它们的奖励。
 - 复盘对局记录必须保存原复盘方式；再次复盘时沿用相同方式，不能在 `VanillaRewards` 与 `DetailedRandom` 之间切换。
+- 问号节点类型必须按 `ReviewPlan.UnknownRooms` 的顺序覆写（在 `UnknownMapPointOdds.Roll` 的 Postfix），不能在房间入口恢复 `UnknownMapPoint`；覆写前必须用 `Hook.ModifyUnknownMapPointRoomTypes` + 当前权重 + 黑名单计算合法类型，非法类型顺延，序列耗尽后不再强制类型。
+- 宝箱节点（含问号开出的宝箱）按 `Treasure` 序列恢复 `RunRngType.TreasureRoomRelics`，保证遗物稀有度一致。
 - 不要恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi` 等战斗随机流。
 - 修改 `RewardRngPolicy` 前必须确认不会影响战斗。
 

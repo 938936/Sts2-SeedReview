@@ -56,7 +56,10 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
   - 已选追加牌会被历史记录写在首位，拆分时不能只看末尾。
 - 从 RitsuLib 设置页启动对局前必须调用 `UiHelpers.CloseRitsuSettingsOverlay()`；只 `Hide()` 子菜单会留下 `_fixedBackdrop` 黑屏遮罩。
 - 随机数覆写只恢复奖励相关随机流；**不要**恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi`。
-- **不要**恢复 `RunRngType.UnknownMapPoint`：问号节点房间类型在 `RunManager.EnterMapPointInternal` 中、`EnterRoomInternal` 之前就已判定，节点快照记录的是判定后的状态；恢复它会在路线变化时把随机流倒回同一位置，导致后续问号节点反复判定成战斗。`RngOverrides.Apply` 会按 `RewardRngPolicy` 过滤旧存档里的多余随机流。
+- **不要**在 `EnterRoomInternal` 恢复 `RunRngType.UnknownMapPoint`：问号节点房间类型在 `RunManager.EnterMapPointInternal` 中、`EnterRoomInternal` 之前就已判定，快照是判定后的状态；在房间入口恢复它会把随机流倒回同一位置，导致后续问号节点反复判定成同一种房间。
+  - 问号节点类型改为维护 `ReviewPlan.UnknownRooms` 序列（`DetailedRunRecord.UnknownRoomTypes`）：在 `UnknownMapPointOdds.Roll` 的 Postfix 覆写结果，第 x 个问号对应原局第 x 个；序列耗尽后用序列结束检查点里的 `UnknownMapPoint` 流（在 roll 之前应用，不是房间入口）。
+  - 覆写前必须用 `Hook.ModifyUnknownMapPointRoomTypes` + `UnknownMapPointOdds` 当前权重 + 地图黑名单计算合法类型；权重 <= 0 或被遗物/卡牌移除的类型不能强制出现，遇到时顺延到序列中下一个合法类型。
+  - 宝箱节点（含问号里开出的宝箱）现在也是独立分类 `Treasure`，进入时按 `RngNodeSequence` 覆写 `TreasureRoomRelics`，保证遗物稀有度与原局一致。
 - 随机数覆写是“恢复快照 + 奖励自然消费随机流”，随机流会顺着原局后续位置前进：没有录制节点的房间必须使用“序列结束随机数”检查点（`ReviewPlan.SequenceEndRng`，进入时 `RngOverrides.ApplySequenceEnd` 覆写、`RunManager.RoomExited` 时回填），否则后续房间会依次复现原局更靠后的奖励。
 - 房间内部还可能发生录制节点恢复（宝箱/精英遗物 `ApplyForRelic`、录制事件等）：恢复前必须调用 `RememberSequenceEndBeforeReplay` 把倒回前的状态写回检查点，并让退出回填按 `MergeForward` 只前进不回退，否则检查点会被倒回录制区间，精英/战斗奖励会再次复现原局。
 - 遗物直接奖励要记录来源并按序列覆写：`RelicRewardSource` 标记奖励实例，详细记录写入 `DetailedNodeRecord.RelicTriggers`，计划汇总到 `ReviewPlan.Relics`；可重复触发的遗物（`TINY_MAILBOX`、`DREAM_CATCHER`）按触发顺序消费，随机数覆写模式下也只覆写这些被标记来源的奖励。

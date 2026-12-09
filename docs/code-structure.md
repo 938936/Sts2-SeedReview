@@ -178,7 +178,10 @@ SeedReview/
 - 战斗目标选择
 - 战斗能量费用
 - 怪物 AI
-- `RunRngType.UnknownMapPoint`（问号节点的房间类型在 `EnterRoomInternal` 之前就已判定，快照是判定后的状态；恢复它会在走不同路线时把随机流倒回去，导致后续问号节点反复判定成同一种房间）
+- `RunRngType.UnknownMapPoint` 不在房间入口恢复：问号节点的房间类型在 `EnterRoomInternal` 之前就已判定，快照是判定后的状态；在房间入口恢复它会在走不同路线时把随机流倒回去，导致后续问号节点反复判定成同一种房间。
+  - 问号节点类型由 `ReviewPlan.UnknownRooms`（`DetailedRunRecord.UnknownRoomTypes`）按访问顺序覆写，在 `UnknownMapPointOdds.Roll` 的 Postfix 修改结果，保证第 x 个问号与原局第 x 个一致；序列耗尽后不再强制类型，使用序列结束检查点里的 `UnknownMapPoint` 流在 roll 之前恢复。
+  - 覆写前按 `Hook.ModifyUnknownMapPointRoomTypes`、当前 `UnknownMapPointOdds` 权重和地图黑名单计算合法类型；被遗物/卡牌移除或权重 <= 0 的类型会被跳过，顺延到序列中下一个合法类型。
+  - `RngSnapshot` 仍会捕获 `UnknownMapPoint`，让序列结束检查点也能延续节点类型随机流；`RngOverrides.ApplyRoomType` 只应用这一条流。
 
 这样可以保证奖励相关随机数被复现，同时不破坏战斗内随机性。
 
@@ -197,15 +200,16 @@ SeedReview/
 
 正常对局和复盘对局的自动记录器：
 
-- `Start(RunState)`：新对局开始时创建记录；复盘对局同样记录，方便之后再次复盘。
+- `Start(RunState)`：新对局开始时创建记录；复盘对局同样记录，方便之后再次复盘。同时记录来源存档 `ProfileId`。
 - `Resume(RunState)`：读档时按种子恢复未完成记录。
 - `EnterRoom(...)`：记录节点入口随机数、卡牌、遗物。
+- `UnknownRoomType(...)`：记录问号节点 roll 出的房间类型。
 - `CardReward(...)` / `PotionReward(...)` / `RelicReward(...)`：记录奖励（复盘对局记录覆写后的最终结果）。
 - `Merchant(...)`：记录商店初始卡牌、药水、遗物库存。
 - `MerchantRestock(...)`：记录送货员补货（槽位、序号、补货后的商品）。
 - `ChooseOption(...)`：记录事件选项。
 - `OnSave(...)`：每次存档持久化。
-- `Finish(SerializableRun, ...)`：对局结束时写入完整记录。主菜单「放弃」时没有存活的 `RunState`，`Finish` 会按 `seed + StartTime` 从磁盘找回最后一份未完成记录再收尾。
+- `Finish(SerializableRun, ...)`：对局结束时写入完整记录，并写入胜利 / 放弃结果。主菜单「放弃」时没有存活的 `RunState`，`Finish` 会按 `seed + StartTime` 从磁盘找回最后一份未完成记录再收尾。
 
 #### `RecordStore`
 
@@ -227,7 +231,7 @@ SeedReview/
   - 按历史文件名中的 `StartTime` 排序，每页只解析当前页的 30 条记录。
   - 左右两侧分别是可自动换行的信息块和「复盘」「导出」按钮。
   - 「导出」把原始 `.run` 内容原样写出，可再次导入或分享。
-- `RecordPicker`：详细记录浏览器，每页 30 条。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。
+- `RecordPicker`：详细记录浏览器，每页 30 条，并提供「全部 / 存档 1·2·3 / 未标记存档」分页，与原版历史选择页一致地区分记录来源。新记录直接保存 `ProfileId`，旧记录按 `StartTime` 匹配各存档历史文件。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。对局状态显示为「进行中 / 胜利 / 失败 / 放弃」，旧记录缺少胜负字段时回退为「已结束」。
 - 导出时先隐藏承载列表的 `Window`：嵌入式 Godot `Window` 始终位于普通 `CanvasLayer` 之上，若不隐藏会遮住 `RitsuFileDialog`；确认、取消或异常后恢复。
 - `MainMenuReviewButton`：在主菜单 RitsuLib 设置图标下方添加「复盘」按钮，点击后通过 `ModSettingsNavigator.RequestOpenByIds` 打开本 Mod 设置页。
 - `WindowKit.AddInfoBlock` / `AddActionButton`：列表行的换行信息块和固定宽度操作按钮。
@@ -241,6 +245,7 @@ SeedReview/
 | 1 | `RunManager.InitializeNewRun` | Postfix | 激活复盘、启动自动记录、订阅房间退出 |
 | 2 | `RunManager.InitializeSavedRun` | Postfix | 恢复复盘状态、恢复自动记录 |
 | 3 | `RunManager.EnterRoomInternal` | Prefix | 随机数覆写 / 记录节点 / 写楼层日志 |
+| 4 | `UnknownMapPointOdds.Roll` | Prefix + Postfix | 复盘问号节点类型覆写；按 Hook/权重/黑名单过滤非法类型并顺延；序列耗尽时恢复节点类型随机流；记录原局问号类型 |
 | 4 | `CardReward.Populate` | Postfix | 覆写或记录卡牌奖励 |
 | 5 | `PotionReward.Populate` | Postfix | 覆写或记录药水奖励 |
 | 6 | `RelicReward.Populate` | Postfix | 标记可直接给奖励的遗物 |
@@ -284,10 +289,13 @@ SeedReview/
 - `RngStateDto`
   - 保存 `SerializableRng` 的 `counter / s0 / s1 / s2 / s3`
 - `RngSnapshot`
-  - 只保存奖励相关 RNG 流
+  - 保存奖励相关 RNG 流
+  - 额外捕获 `RunRngType.UnknownMapPoint`，用于问号节点类型序列耗尽后的序列结束检查点
   - 保存卡牌稀有度和药水掉率进度
 - `RewardRngPolicy`
-  - 定义需要保存和恢复的 RNG 流白名单
+  - `RunRngKeys`：房间入口恢复的随机流（不含 `UnknownMapPoint`）
+  - `SnapshotRunRngKeys`：快照捕获的全部运行随机流（含 `UnknownMapPoint`）
+  - `RoomTypeRngKeys`：只在问号类型 roll 前恢复的随机流
 
 ### 4.3 序列
 
@@ -298,7 +306,11 @@ SeedReview/
 - `PotionSequence`
   - 与卡牌序列相同，但项可以为 null
 - `RngNodeSequence`
-  - 按普通/精英/Boss/商店分类的节点随机数序列
+  - 按普通/精英/Boss/商店/宝箱分类的节点随机数序列
+- `UnknownRoomSequence`
+  - 问号节点房间类型序列（`UnknownRoomEntry`：幕、楼层、房间类型）
+  - 按访问顺序消费，保证第 x 个问号对应原局第 x 个
+  - 消费时按当前规则过滤非法类型：不合法项永久跳过并记录 `unknown_room_type_skip`
 - `EventRewardRecord`
   - 按事件 ID + 选项键匹配
 - `RelicRewardRecord`
@@ -397,9 +409,16 @@ MerchantInventory.Setup
 ### 5.3 随机数覆写模式
 
 ```text
+RunManager.EnterMapPointInternal
+  │
+  └── UnknownMapPointOdds.Roll
+        ├── 有可用录制类型：按当前 Hook/权重/黑名单过滤后，取 UnknownRooms 下一项，Postfix 覆写 RoomType
+        ├── 录制类型被规则禁止：记录 unknown_room_type_skip 并顺延
+        └── 没有可用类型：Prefix 用 SequenceEndRng 恢复 UnknownMapPoint 流后自然 roll
+
 RunManager.EnterRoomInternal Prefix
   │
-  ├── 战斗/精英/Boss/商店：取对应 RngNodeSequence 首项
+  ├── 战斗/精英/Boss/商店/宝箱：取对应 RngNodeSequence 首项
   ├── 事件：按事件 ID 取 EventRngNodes
   ├── 取不到节点（序列耗尽 / 原记录没有该事件 / 休息处等）
   │     └── ApplySequenceEnd：用 SequenceEndRng 覆写随机数，并标记 SequenceEndActive
@@ -511,6 +530,7 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 - 商店补货：`{roomKey}:restock:{kind}:{entryId}:{ordinal}`
 - 旧版商店卡牌/药水：`{roomKey}:shop_card:{i}` / `{roomKey}:shop_potion:{i}`
 - 节点随机数：`{roomKey}`
+- 问号类型：`unknown:{actIndex}:{upcomingFloor}`
 
 其中 `roomKey` 包含幕、总楼层、地图点类型、房间类型和模型 ID。
 
@@ -562,6 +582,7 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 1. 在 `RewardRngPolicy` 增加 `PlayerRngType` 或 `RunRngType`。
 2. 确认该随机流不影响战斗内随机性。
 3. 确认 `RngSnapshot.Capture` 和 `RngOverrides.Apply` 都会自动包含。
+4. 如果该随机流在进入房间之前就已经被消费（类似 `UnknownMapPoint`），不要加进 `RunRngKeys`；改为在消费点之前单独恢复，并加入 `SnapshotRunRngKeys` 以进入序列结束检查点。
 
 ### 新增日志字段
 

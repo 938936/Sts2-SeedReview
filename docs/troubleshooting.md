@@ -56,6 +56,10 @@
 | 随机数覆写模式奖励与原局不同 | 白名单随机流不足，或恢复时机不对 | `RngOverrides`、`floors.jsonl` 的 `random` 快照 |
 | 序列耗尽后奖励仍等于原局更靠后的节点 | 随机流停留在录制区间内，或检查点被录制节点恢复倒回 | `save-XXX.json` 是否有 `sequence_end` / `sequence_end_capture` / `sequence_end_hold`；`random` 中 `Rewards` 的 `counter` 是否单调 |
 | 遗物直接奖励与原局不同（含小邮箱/捕梦网） | 记录缺少 `RelicTriggers`，或奖励来源没有被标记 | 详细记录的节点 `RelicTriggers`；`overrides` 中是否有 `card_reward` / `potion_reward`；`godot.log` 的 `relic reward trigger` |
+| 问号节点类型与原局不同 | 记录缺少 `UnknownRoomTypes`，或 `UnknownMapPointOdds.Roll` 补丁未命中 | 详细记录 `UnknownRoomTypes`；`review-start.json` 的 `UnknownRooms`；`overrides` 中 `unknown_room_type` / `sequence_end_room_type` |
+| 问号节点出现了被遗物/卡牌禁止的类型 | 合法类型过滤没有生效，或读取了错误的权重/黑名单 | `overrides` 中是否有 `unknown_room_type_skip`；当前遗物（`JUZU_BRACELET` / `GOLDEN_COMPASS`）和卡牌（`DOWSING`）；`godot.log` 的 `skipping recorded question-mark type` |
+| 宝箱遗物稀有度与原局不同 | 宝箱没有独立 `Treasure` RNG 序列，或 `TreasureRoomRelics` 恢复时机晚于 roll | `review-start.json` 的 `RngSequences` 是否有 `Treasure`；`save-XXX.json` 的 `rng` 进度和 `random` 中 `TreasureRoomRelics` 的 `counter` |
+| 详细记录列表分页/状态不对 | 旧记录缺少 `ProfileId` / 胜负字段 | 记录 JSON 中的 `ProfileId`、`Victory`、`Abandoned`；历史文件名 `StartTime` 是否可匹配 |
 | 设置页不出现 / Mod 未加载 | manifest、RitsuLib 版本、`PatchAll` 异常 | `godot.log` 中的 `SeedReview` / `Failed to load` |
 
 ---

@@ -15,7 +15,7 @@ namespace SeedReview.Review;
 
 internal static class PlanBuilder
 {
-    public static readonly string[] Categories = ["Monster", "Elite", "Boss", "Shop"];
+    public static readonly string[] Categories = ["Monster", "Elite", "Boss", "Shop", "Treasure"];
 
     /// <summary>
     /// True when the relic is recorded as a "direct reward" relic. Used by the recorder to
@@ -72,6 +72,7 @@ internal static class PlanBuilder
 
             PopulateRecordedRewards(plan, details);
             PopulateRelicTriggers(plan, details);
+            PopulateUnknownRooms(plan, details);
             SetSequenceEnd(plan, details);
             plan.EventRngNodes = details.EventRngNodes.Select(CloneNode).ToList();
             plan.RelicRngNodes = details.RelicRngNodes.Select(CloneNode).ToList();
@@ -118,7 +119,7 @@ internal static class PlanBuilder
                     plan.Merchants.Add(BuildHistoryMerchant(stats, act + 1, globalFloor,
                         point.MapPointType.ToString(), roomType.ToString(), unsafeShop));
                 }
-                else
+                else if (category != "Treasure")
                 {
                     var cardSequence = plan.CardSequence(category)!;
                     // Vanilla combat card rewards always roll three options. Anything beyond
@@ -202,6 +203,7 @@ internal static class PlanBuilder
 
         PopulateRecordedRewards(plan, record);
         PopulateRelicTriggers(plan, record);
+        PopulateUnknownRooms(plan, record);
         SetSequenceEnd(plan, record);
         return plan;
     }
@@ -239,6 +241,54 @@ internal static class PlanBuilder
                      $"act={node.Act} floor={node.Floor} cards={trigger.CardGroups.Count} " +
                      $"potions={trigger.PotionSlots.Count}.");
         }
+    }
+
+    /// <summary>
+    /// Builds the question-mark room type sequence. Newer records store the result of every
+    /// unknown-map-point roll directly; older records derive it from the node list (deduplicated
+    /// by act/floor, because an event that starts a combat creates two nodes on the same floor).
+    /// </summary>
+    private static void PopulateUnknownRooms(ReviewPlan plan, DetailedRunRecord record)
+    {
+        var entries = record.UnknownRoomTypes.Count > 0
+            ? record.UnknownRoomTypes
+            : DeriveUnknownRooms(record);
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.RoomType) ||
+                string.Equals(entry.RoomType, nameof(RoomType.Unassigned), StringComparison.OrdinalIgnoreCase))
+                continue;
+            plan.UnknownRooms.Entries.Add(new UnknownRoomEntry
+            {
+                Act = entry.Act,
+                Floor = entry.Floor,
+                RoomType = entry.RoomType
+            });
+        }
+        Log.Info($"SeedReview: question-mark room sequence entries={plan.UnknownRooms.Entries.Count}.");
+    }
+
+    private static List<UnknownRoomEntry> DeriveUnknownRooms(DetailedRunRecord record)
+    {
+        var result = new List<UnknownRoomEntry>();
+        var seen = new HashSet<(int Act, int Floor)>();
+        foreach (var node in record.Nodes)
+        {
+            if (!string.Equals(node.MapPointType, nameof(MapPointType.Unknown), StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (string.IsNullOrWhiteSpace(node.RoomType) ||
+                string.Equals(node.RoomType, nameof(RoomType.Unassigned), StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!seen.Add((node.Act, node.Floor)))
+                continue;
+            result.Add(new UnknownRoomEntry
+            {
+                Act = node.Act,
+                Floor = node.Floor,
+                RoomType = node.RoomType
+            });
+        }
+        return result;
     }
 
     /// <summary>
@@ -326,7 +376,7 @@ internal static class PlanBuilder
                         relic.CardGroups.AddRange(node.CardRewards.Select(CloneGroup));
                     }
                 }
-                else
+                else if (category != "Treasure")
                 {
                     var cardSequence = plan.CardSequence(category);
                     if (cardSequence != null)
@@ -408,12 +458,16 @@ internal static class PlanBuilder
             MapPointType.Elite => "Elite",
             MapPointType.Boss => "Boss",
             MapPointType.Shop => "Shop",
+            MapPointType.Treasure => "Treasure",
             _ => roomType switch
             {
                 RoomType.Monster => "Monster",
                 RoomType.Elite => "Elite",
                 RoomType.Boss => "Boss",
                 RoomType.Shop => "Shop",
+                // Question-mark rooms that rolled a chest must still consume the treasure
+                // random-stream sequence so the chest relic rarity matches the recorded run.
+                RoomType.Treasure => "Treasure",
                 _ => null
             }
         };

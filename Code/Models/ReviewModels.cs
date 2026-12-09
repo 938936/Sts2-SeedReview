@@ -181,7 +181,7 @@ public sealed class RngSnapshot
         }
 
         var runRng = run.Rng.ToSerializable();
-        foreach (var key in RewardRngPolicy.RunRngKeys)
+        foreach (var key in RewardRngPolicy.SnapshotRunRngKeys)
         {
             if (runRng.Rngs.TryGetValue(key, out var value))
             {
@@ -200,8 +200,7 @@ public sealed class RngSnapshot
 public static class RewardRngPolicy
 {
     // Only RNG streams that influence out-of-combat rewards and shops are replayed.
-    // Combat shuffle / card generation / targeting streams and the unknown-map-point room
-    // type stream are intentionally excluded.
+    // Combat shuffle / card generation / targeting streams are intentionally excluded.
     public static readonly MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType[] PlayerRngKeys =
     [
         MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType.Rewards,
@@ -209,17 +208,31 @@ public static class RewardRngPolicy
         MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType.NonCombatGeneration
     ];
 
+    // Streams restored when a recorded room is replayed. UnknownMapPoint is deliberately absent:
+    // the room type is rolled in RunManager.EnterMapPointInternal *before* EnterRoomInternal, so
+    // restoring it at room entry only rewinds the stream and makes following question marks roll
+    // the same value again. Question-mark room types are handled by UnknownRoomSequence instead.
     public static readonly MegaCrit.Sts2.Core.Entities.Rngs.RunRngType[] RunRngKeys =
     [
         MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UpFront,
-        // UnknownMapPoint must NOT be replayed: question-mark rooms are rolled in
-        // RunManager.EnterMapPointInternal *before* EnterRoomInternal, and each snapshot is
-        // captured after that roll. Restoring it at room entry rewinds the stream whenever the
-        // player takes a different path, so every following question mark rolls the same value
-        // (often a monster). Its only consumer is the room-type roll, so replaying it is not
-        // needed for reward fidelity.
         MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.Niche,
         MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.TreasureRoomRelics
+    ];
+
+    // Streams captured in every snapshot. UnknownMapPoint is captured (and carried through the
+    // sequence-end checkpoint) so question marks beyond the recorded sequence stay consistent,
+    // but it is applied before the room-type roll, never at room entry.
+    public static readonly MegaCrit.Sts2.Core.Entities.Rngs.RunRngType[] SnapshotRunRngKeys =
+    [
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UpFront,
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.Niche,
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.TreasureRoomRelics,
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UnknownMapPoint
+    ];
+
+    public static readonly MegaCrit.Sts2.Core.Entities.Rngs.RunRngType[] RoomTypeRngKeys =
+    [
+        MegaCrit.Sts2.Core.Entities.Rngs.RunRngType.UnknownMapPoint
     ];
 }
 
@@ -325,6 +338,65 @@ public sealed class RngNodeSequence
             RoomType = e.RoomType,
             ModelId = e.ModelId,
             Snapshot = e.Snapshot
+        }));
+        return copy;
+    }
+}
+
+/// <summary>
+/// Room type rolled for a question-mark map point in the recorded run. The replay consumes these
+/// in visit order, so the x-th question mark visited by the player always matches the x-th one in
+/// the recorded run, even when the routes differ.
+/// </summary>
+public sealed class UnknownRoomEntry
+{
+    public int Act { get; set; }
+    public int Floor { get; set; }
+    public string RoomType { get; set; } = "";
+}
+
+public sealed class UnknownRoomSequence
+{
+    public string Key { get; set; } = "Unknown";
+    public List<UnknownRoomEntry> Entries { get; set; } = new();
+    public List<SequenceAssignment> Assignments { get; set; } = new();
+    public int Next { get; set; }
+
+    public UnknownRoomEntry? Take(string assignmentKey) => Take(assignmentKey, null, null);
+
+    /// <summary>
+    /// Takes the next recorded entry that is accepted by <paramref name="allow"/>. Entries that
+    /// are not accepted (for example a Monster room while Juzu Bracelet forbids combat) are
+    /// skipped for good and reported through <paramref name="skipped"/>.
+    /// </summary>
+    public UnknownRoomEntry? Take(string assignmentKey, Func<UnknownRoomEntry, bool>? allow,
+        Action<UnknownRoomEntry>? skipped)
+    {
+        if (Assignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Entries.Count ? Entries[existing.Index] : null;
+        while (Next < Entries.Count)
+        {
+            var index = Next++;
+            var entry = Entries[index];
+            if (allow != null && !allow(entry))
+            {
+                skipped?.Invoke(entry);
+                continue;
+            }
+            Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
+            return entry;
+        }
+        return null;
+    }
+
+    public UnknownRoomSequence CopyForNewRun()
+    {
+        var copy = new UnknownRoomSequence { Key = Key };
+        copy.Entries.AddRange(Entries.Select(e => new UnknownRoomEntry
+        {
+            Act = e.Act,
+            Floor = e.Floor,
+            RoomType = e.RoomType
         }));
         return copy;
     }
@@ -507,6 +579,22 @@ public sealed class DetailedRunRecord
     public bool ExplicitlySaved { get; set; }
 
     /// <summary>
+    /// Save slot the record was created in (1-3). Additive field: records written by older
+    /// versions leave it at 0 and are shown in the "未标记存档" tab.
+    /// </summary>
+    public int ProfileId { get; set; }
+
+    /// <summary>
+    /// Final outcome. Null for in-progress runs and for legacy records that predate these fields.
+    /// </summary>
+    public bool? Victory { get; set; }
+
+    /// <summary>
+    /// True when the run was abandoned instead of finished. See <see cref="Victory"/>.
+    /// </summary>
+    public bool? Abandoned { get; set; }
+
+    /// <summary>
     /// True when this run was itself started as a SeedReview replay. Recording the source mode
     /// lets a later replay of the same run use the same mechanism again instead of switching to
     /// the other mode and producing different rewards.
@@ -524,6 +612,12 @@ public sealed class DetailedRunRecord
     public List<DetailedNodeRecord> Nodes { get; set; } = new();
     public List<RngNode> EventRngNodes { get; set; } = new();
     public List<RngNode> RelicRngNodes { get; set; } = new();
+
+    /// <summary>
+    /// Room types rolled for question-mark map points, in visit order. Additive field: older
+    /// records leave it empty and the plan derives the sequence from <see cref="Nodes"/>.
+    /// </summary>
+    public List<UnknownRoomEntry> UnknownRoomTypes { get; set; } = new();
 }
 
 public sealed class ReviewPlan
@@ -563,6 +657,12 @@ public sealed class ReviewPlan
     public int NextMerchant { get; set; }
     public List<SequenceAssignment> MerchantRestockAssignments { get; set; } = new();
     public List<RngNodeSequence> RngSequences { get; set; } = new();
+
+    /// <summary>
+    /// Recorded question-mark room types in visit order (detailed random mode only).
+    /// </summary>
+    public UnknownRoomSequence UnknownRooms { get; set; } = new();
+
     public List<RngNode> EventRngNodes { get; set; } = new();
     public List<RngNode> RelicRngNodes { get; set; } = new();
     public List<SequenceAssignment> EventRngAssignments { get; set; } = new();
@@ -716,6 +816,7 @@ public sealed class ReviewPlan
         copy.NextMerchant = 0;
         copy.MerchantRestockAssignments = new();
         copy.RngSequences = RngSequences.Select(s => s.CopyForNewRun()).ToList();
+        copy.UnknownRooms = UnknownRooms.CopyForNewRun();
         copy.EventRngNodes = EventRngNodes.ToList();
         copy.RelicRngNodes = RelicRngNodes.ToList();
         copy.EventRngAssignments = new();
