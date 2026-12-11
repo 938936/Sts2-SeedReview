@@ -1,32 +1,32 @@
-using System.IO.Compression;
 using System.Text.Json;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Runs;
 using SeedReview.Models;
-using SeedReview.Review;
+using SeedReview.Storage;
 
 namespace SeedReview.Records;
 
+/// <summary>
+/// Persists <see cref="DetailedRunRecord" /> files in the mod's own storage folder (see
+/// <see cref="ModData" />), never in an OS path.
+/// </summary>
 internal static class RecordStore
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
-
-    internal static string Root => ReviewLog.RecordRoot;
 
     internal static void Save(DetailedRunRecord record)
     {
         try
         {
-            Directory.CreateDirectory(Root);
             // StartTime is corrected after the first save; remove the earlier file for the same record id.
-            foreach (var stale in Directory.GetFiles(Root, $"*_{record.Id}.json"))
+            var name = FileNameFor(record);
+            foreach (var stale in ModData.List(ModData.RecordsFolder))
             {
-                var expected = $"{record.StartTime}_{record.Seed}_{record.Id}.json";
-                if (!string.Equals(Path.GetFileName(stale), expected, StringComparison.OrdinalIgnoreCase))
-                    File.Delete(stale);
+                if (!string.Equals(stale, name, StringComparison.OrdinalIgnoreCase) &&
+                    stale.EndsWith($"_{record.Id}.json", StringComparison.OrdinalIgnoreCase))
+                    ModData.Delete(stale);
             }
-            var name = $"{record.StartTime}_{record.Seed}_{record.Id}.json";
-            File.WriteAllText(Path.Combine(Root, name), JsonSerializer.Serialize(record, Options));
+            ModData.WriteText(name, JsonSerializer.Serialize(record, Options));
         }
         catch (Exception error)
         {
@@ -34,6 +34,10 @@ internal static class RecordStore
         }
     }
 
+    /// <summary>
+    /// Writes one record to a path the player picked in the file dialog, so it can be shared with
+    /// another player and imported again.
+    /// </summary>
     internal static bool Export(DetailedRunRecord record, string path)
     {
         try
@@ -58,8 +62,8 @@ internal static class RecordStore
         try
         {
             var path = FileFor(record);
-            if (path != null && File.Exists(path))
-                File.Delete(path);
+            if (path != null)
+                ModData.Delete(path);
         }
         catch (Exception error)
         {
@@ -71,10 +75,8 @@ internal static class RecordStore
     {
         try
         {
-            if (!Directory.Exists(Root))
-                return;
-            foreach (var file in Directory.GetFiles(Root, "*.json"))
-                File.Delete(file);
+            foreach (var file in ModData.List(ModData.RecordsFolder))
+                ModData.Delete(file);
         }
         catch (Exception error)
         {
@@ -125,56 +127,45 @@ internal static class RecordStore
     internal static List<DetailedRunRecord> LoadAll()
     {
         var result = new List<DetailedRunRecord>();
-        if (!Directory.Exists(Root))
-            return result;
-        foreach (var file in Directory.GetFiles(Root, "*.json"))
+        foreach (var file in ModData.List(ModData.RecordsFolder))
         {
             try
             {
-                var record = JsonSerializer.Deserialize<DetailedRunRecord>(File.ReadAllText(file), Options);
+                var json = ModData.ReadText(file);
+                if (json == null)
+                    continue;
+                var record = JsonSerializer.Deserialize<DetailedRunRecord>(json, Options);
                 if (record != null)
                     result.Add(record);
             }
             catch (Exception error)
             {
-                Log.Warn($"SeedReview: ignoring unreadable record {Path.GetFileName(file)}: {error.Message}");
+                Log.Warn($"SeedReview: ignoring unreadable record {FileNameOf(file)}: {error.Message}");
             }
         }
         return result.OrderByDescending(r => r.CreatedAt).ToList();
     }
 
-    internal static DetailedRunRecord? Import(string path)
-    {
-        try
-        {
-            if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            {
-                using var archive = ZipFile.OpenRead(path);
-                foreach (var entry in archive.Entries.Where(e => e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
-                {
-                    using var stream = entry.Open();
-                    using var reader = new StreamReader(stream);
-                    var record = JsonSerializer.Deserialize<DetailedRunRecord>(reader.ReadToEnd(), Options);
-                    if (record != null)
-                        return record;
-                }
-                return null;
-            }
-
-            return JsonSerializer.Deserialize<DetailedRunRecord>(File.ReadAllText(path), Options);
-        }
-        catch (Exception error)
-        {
-            Log.Error($"SeedReview: failed to import record {path}: {error}");
-            return null;
-        }
-    }
+    /// <summary>
+    /// File name inside the records folder. The seed is not part of it: ModStorage names are limited to
+    /// 72 characters, and a long custom seed plus the record id (32 hex characters) would not fit.
+    /// </summary>
+    private static string FileNameFor(DetailedRunRecord record)
+        => $"{ModData.RecordsFolder}/{record.StartTime}_{record.Id}.json";
 
     private static string? FileFor(DetailedRunRecord record)
     {
-        if (!Directory.Exists(Root))
-            return null;
-        return Directory.GetFiles(Root, "*.json")
-            .FirstOrDefault(f => Path.GetFileName(f).Contains(record.Id, StringComparison.OrdinalIgnoreCase));
+        foreach (var file in ModData.List(ModData.RecordsFolder))
+        {
+            if (FileNameOf(file).Contains(record.Id, StringComparison.OrdinalIgnoreCase))
+                return file;
+        }
+        return null;
+    }
+
+    private static string FileNameOf(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        return slash < 0 ? path : path[(slash + 1)..];
     }
 }

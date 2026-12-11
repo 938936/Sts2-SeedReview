@@ -80,7 +80,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
   - `seedreview latest`：用最新历史开始复盘
   - `seedreview history`：打开历史选择器
   - `seedreview record`：打开详细记录浏览器
-  - `seedreview export`：导出最近复盘日志到 `SeedReview/exports`
+  - `seedreview export`：打包最近复盘日志到模组存储 `exports/` 并打开目录
 - 可用 `sts2-modding` MCP 的 GodotExplorer 检查场景树；注意当前 `explorer_call_method` 实际只调用**无参数**方法。
 - 快速验证复盘：
   - 开启复盘 → 控制台 `fight CULTISTS_NORMAL` 强制战斗 → `kill all` → 打开卡牌奖励。

@@ -160,16 +160,18 @@ RitsuLib 需要单独安装，`SeedReview.json` 中已声明依赖。
 
 ### 记录文件位置
 
-Windows 下通常位于：
+日志与详细记录现在写入游戏的 ModStorage（模组专属存储目录），不再直接读写用户目录下的自定义路径，以符合官方 Workshop 模组规范。Windows 下通常位于：
 
 ```text
-%APPDATA%\SlayTheSpire2\SeedReview\
-├── logs\       # 复盘日志
+%APPDATA%\SlayTheSpire2\steam\<SteamID>\mod_data\seedreview-c56c29b6d81d9eba\data\
+├── logs\       # 复盘日志（每局一个子目录）
 ├── records\    # 详细对局记录
-└── exports\    # 控制台/导出默认目录
+└── exports\    # 控制台 `seedreview export` 写入的导出包
 ```
 
-具体路径以游戏实际 user data 目录为准。
+可以在模组设置页或控制台中打开该目录（`seedreview export` 会同时打开目录）。具体路径以游戏实际 user data 目录为准。
+
+> 0.1.3 及更早的版本把记录写在 `%APPDATA%\SlayTheSpire2\SeedReview\`，新版不再读取该目录。需要旧记录时，用设置页的「导入记录复盘」逐个导入其中的 `records\*.json`（或先打包成 zip 再导入）。
 
 ---
 

@@ -1,10 +1,12 @@
 using System.IO.Compression;
 using System.Text.Json;
+using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
 using SeedReview.Models;
+using SeedReview.Storage;
 
 namespace SeedReview.Review;
 
@@ -21,24 +23,28 @@ internal sealed class OverrideLogEntry
     public Dictionary<string, string>? Details { get; set; }
 }
 
+/// <summary>
+/// Writes the replay log for the current run. Everything goes through <see cref="ModData"/>, so the
+/// files live in the mod's own storage folder instead of an OS path (see the Workshop mod rules).
+/// </summary>
 internal static class ReviewLog
 {
     private static readonly object Gate = new();
+    private static readonly JsonSerializerOptions IndentedOptions = new() { WriteIndented = true };
+
+    /// <summary>Log folder of the current replay, relative to the mod storage data folder.</summary>
     private static string? _runFolder;
     private static int _saveIndex;
     private static readonly List<OverrideLogEntry> Overrides = new();
-
-    internal static string Root => Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "logs");
-    internal static string RecordRoot => Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "records");
-
-    internal static string? CurrentFolder => _runFolder;
 
     internal static void Start(ReviewPlan plan, RunHistory? history, string? sourceJson)
     {
         lock (Gate)
         {
-            _runFolder = Path.Combine(Root, $"{plan.StartTime}_{plan.Seed}_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
-            Directory.CreateDirectory(_runFolder);
+            // The folder name keeps the readable start time plus a Unix stamp for uniqueness. The seed
+            // is left out on purpose: ModStorage names are limited to 72 characters and long custom
+            // seeds would push every file inside the folder over that limit.
+            _runFolder = $"{ModData.LogsFolder}/{plan.StartTime}_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
             _saveIndex = 0;
             Overrides.Clear();
 
@@ -73,8 +79,7 @@ internal static class ReviewLog
                 relics = player?.Relics.Select(r => r.Id.ToString()).ToList(),
                 character = player?.Character.Id.ToString()
             };
-            Directory.CreateDirectory(_runFolder);
-            File.AppendAllText(Path.Combine(_runFolder, "floors.jsonl"),
+            ModData.AppendText($"{_runFolder}/floors.jsonl",
                 JsonSerializer.Serialize(payload) + Environment.NewLine);
         }
     }
@@ -173,50 +178,148 @@ internal static class ReviewLog
         }
     }
 
-    internal static string? LatestFolder()
-    {
-        if (!Directory.Exists(Root))
-            return null;
-        return Directory.GetDirectories(Root)
-            .OrderByDescending(Directory.GetLastWriteTimeUtc)
-            .FirstOrDefault();
-    }
-
+    /// <summary>
+    /// Packs the newest replay log into <paramref name="targetDirectory" />. The directory is the one
+    /// the player just picked in the file dialog, so writing there is their explicit choice.
+    /// </summary>
     internal static bool ExportLatestLogs(string targetDirectory)
     {
-        var folder = _runFolder ?? LatestFolder();
-        if (folder == null || !Directory.Exists(folder))
+        var archive = LatestLogsArchive();
+        if (archive == null)
             return false;
-        Directory.CreateDirectory(targetDirectory);
-        var zip = Path.Combine(targetDirectory, $"SeedReview-logs-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.zip");
-        ZipFile.CreateFromDirectory(folder, zip, CompressionLevel.Optimal, includeBaseDirectory: true);
-        return true;
+        try
+        {
+            Directory.CreateDirectory(targetDirectory);
+            var path = Path.Combine(targetDirectory, $"SeedReview-logs-{Stamp()}.zip");
+            File.WriteAllBytes(path, archive);
+            return true;
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to export review logs: {error}");
+            return false;
+        }
     }
 
+    /// <summary>
+    /// Packs the newest replay log into the mod's own storage and returns the archive name, for the
+    /// <c>seedreview export</c> console command.
+    /// </summary>
+    internal static string? ExportLatestLogsToStorage()
+    {
+        var archive = LatestLogsArchive();
+        if (archive == null)
+            return null;
+        var name = $"{ModData.ExportsFolder}/SeedReview-logs-{Stamp()}.zip";
+        return ModData.WriteBytes(name, archive) ? name : null;
+    }
+
+    /// <summary>
+    /// Packs every detailed run record into <paramref name="targetDirectory" /> (player-chosen).
+    /// </summary>
     internal static bool ExportAllRecords(string targetDirectory)
     {
-        if (!Directory.Exists(RecordRoot))
+        var files = ModData.List(ModData.RecordsFolder);
+        if (files.Count == 0)
             return false;
-        var files = Directory.GetFiles(RecordRoot, "*.json");
-        if (files.Length == 0)
+        try
+        {
+            using var buffer = new MemoryStream();
+            using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var file in files)
+                {
+                    var bytes = ModData.ReadBytes(file);
+                    if (bytes == null)
+                        continue;
+                    var entry = archive.CreateEntry(FileNameOf(file), CompressionLevel.Optimal);
+                    using var stream = entry.Open();
+                    stream.Write(bytes);
+                }
+            }
+            Directory.CreateDirectory(targetDirectory);
+            var path = Path.Combine(targetDirectory, $"SeedReview-records-{Stamp()}.zip");
+            File.WriteAllBytes(path, buffer.ToArray());
+            return true;
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to export records: {error}");
             return false;
-        Directory.CreateDirectory(targetDirectory);
-        var zip = Path.Combine(targetDirectory, $"SeedReview-records-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.zip");
-        using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
-        foreach (var file in files)
-            archive.CreateEntryFromFile(file, Path.GetFileName(file), CompressionLevel.Optimal);
-        return true;
+        }
     }
+
+    private static byte[]? LatestLogsArchive()
+    {
+        var archive = PackLogs(_runFolder);
+        return archive ?? PackLogs(LatestFolder());
+    }
+
+    /// <summary>Packs one log folder (relative name) into a ZIP in memory, or null when it is empty.</summary>
+    private static byte[]? PackLogs(string? folder)
+    {
+        if (folder == null)
+            return null;
+        var files = ModData.List(folder);
+        if (files.Count == 0)
+            return null;
+        try
+        {
+            var folderName = folder[(folder.LastIndexOf('/') + 1)..];
+            using var buffer = new MemoryStream();
+            using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var file in files)
+                {
+                    var bytes = ModData.ReadBytes(file);
+                    if (bytes == null)
+                        continue;
+                    var entry = archive.CreateEntry($"{folderName}/{file[(folder.Length + 1)..]}",
+                        CompressionLevel.Optimal);
+                    using var stream = entry.Open();
+                    stream.Write(bytes);
+                }
+            }
+            return buffer.ToArray();
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to pack review logs: {error}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The newest replay log folder. Log folders are named after the run's start time, so the ordinal
+    /// maximum is also the newest one.
+    /// </summary>
+    private static string? LatestFolder()
+    {
+        string? latest = null;
+        foreach (var file in ModData.List(ModData.LogsFolder))
+        {
+            var parts = file.Split('/');
+            if (parts.Length < 3)
+                continue;
+            var folder = $"{ModData.LogsFolder}/{parts[1]}";
+            if (latest == null || string.CompareOrdinal(folder, latest) > 0)
+                latest = folder;
+        }
+        return latest;
+    }
+
+    private static string FileNameOf(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        return slash < 0 ? path : path[(slash + 1)..];
+    }
+
+    private static string Stamp() => DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss");
 
     private static void Write(string fileName, object payload)
     {
         if (_runFolder == null)
             return;
-        Directory.CreateDirectory(_runFolder);
-        var path = Path.Combine(_runFolder, fileName);
-        File.WriteAllText(path, JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        }));
+        ModData.WriteText($"{_runFolder}/{fileName}", JsonSerializer.Serialize(payload, IndentedOptions));
     }
 }

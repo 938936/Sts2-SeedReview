@@ -174,32 +174,20 @@ internal static class RecordPicker
 
     /// <summary>
     /// Older records do not store their source save. History files are named after the run's
-    /// StartTime and live in per-profile directories, so they can be matched without parsing the
-    /// history JSON.
+    /// StartTime and live in per-profile history folders, so they can be matched without parsing
+    /// the history JSON.
     /// </summary>
     private static Dictionary<long, int> BuildHistoryProfileMap()
     {
         var result = new Dictionary<long, int>();
         try
         {
-            var accountRoot = UserDataPathProvider.GetAccountScopedBasePath(null);
             for (var profile = 1; profile <= 3; profile++)
             {
-                var candidates = new[]
+                foreach (var entry in GameHistory.List(profile))
                 {
-                    UserDataPathProvider.GetProfileScopedBasePath(profile) + "/saves/history",
-                    $"{accountRoot}/profile{profile}/saves/history"
-                }.Distinct();
-                foreach (var relative in candidates)
-                {
-                    var path = ProjectSettings.GlobalizePath(relative);
-                    if (!Directory.Exists(path))
-                        continue;
-                    foreach (var file in Directory.GetFiles(path, "*.run"))
-                    {
-                        if (long.TryParse(Path.GetFileNameWithoutExtension(file), out var startTime))
-                            result.TryAdd(startTime, profile);
-                    }
+                    if (long.TryParse(Path.GetFileNameWithoutExtension(entry.FileName), out var startTime))
+                        result.TryAdd(startTime, profile);
                 }
             }
         }

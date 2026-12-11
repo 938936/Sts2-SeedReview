@@ -199,18 +199,22 @@ SeedReview debug: ...
 seedreview latest      # 用当前存档最新历史开始复盘
 seedreview history     # 打开历史记录选择器
 seedreview record      # 打开详细记录浏览器
-seedreview export      # 导出最近复盘日志到 SeedReview/exports
+seedreview export      # 打包最近复盘日志到模组存储 exports/ 并打开目录
 ```
 
 控制台命令实现：`Code/Commands/SeedReviewConsoleCmd.cs`。
 
 ### 5.3 文件位置
 
+日志、详细记录和导出包都写在游戏的 ModStorage（模组专属存储目录）里，代码统一走 `Code/Storage/ModData.cs`，不直接使用 `OS.GetUserDataDir()`：
+
 ```text
-%APPDATA%\SlayTheSpire2\SeedReview\logs
-%APPDATA%\SlayTheSpire2\SeedReview\records
-%APPDATA%\SlayTheSpire2\SeedReview\exports
+%APPDATA%\SlayTheSpire2\steam\<SteamID>\mod_data\seedreview-c56c29b6d81d9eba\data\logs
+%APPDATA%\SlayTheSpire2\steam\<SteamID>\mod_data\seedreview-c56c29b6d81d9eba\data\records
+%APPDATA%\SlayTheSpire2\steam\<SteamID>\mod_data\seedreview-c56c29b6d81d9eba\data\exports
 ```
+
+ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > : " \ | ? *` 等字符；新增文件名时注意长度，不要把长种子拼进文件名。设置页「打开记录目录」或在控制台执行 `seedreview export` 可直接打开该目录。
 
 对局存档中的 RitsuLib 数据：
 

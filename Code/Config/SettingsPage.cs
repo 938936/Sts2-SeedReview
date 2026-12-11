@@ -1,6 +1,7 @@
 using MegaCrit.Sts2.Core.Logging;
 using SeedReview.Records;
 using SeedReview.Review;
+using SeedReview.Storage;
 using SeedReview.UI;
 using STS2RitsuLib;
 using STS2RitsuLib.Settings;
@@ -63,6 +64,13 @@ internal static class SettingsPage
                         ExportDialogs.ExportRecords,
                         ModSettingsButtonTone.Normal,
                         ModSettingsText.Literal("将本 Mod 保存的全部详细对局记录打包导出。"))
+                    .AddButton(
+                        "open_data_folder",
+                        ModSettingsText.Literal("打开记录目录"),
+                        ModSettingsText.Literal("打开文件夹"),
+                        ModData.ShowFolder,
+                        ModSettingsButtonTone.Normal,
+                        ModSettingsText.Literal("在文件管理器中打开本 Mod 的日志、记录与导出存储目录。"))
                     .AddButton(
                         "delete_records",
                         ModSettingsText.Literal("删除全部对局记录"),

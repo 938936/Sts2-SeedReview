@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-12-11 按官方 Workshop 模组规范改用 ModStorage 与游戏存档 API
+
+### 现象
+
+- Mega Crit 发布 [STS2 Workshop: Rules for Mods](https://www.megacrit.com/sts2-mod-rules/)，新增规则 5「No Global Filesystem Access」，鼓励（后续会强制）模组使用 `ModStorage` 替代直接读写用户目录。原实现把复盘日志、详细记录、导出包写到 `%APPDATA%\SlayTheSpire2\SeedReview\`，并在历史记录选择器里直接用 `Directory.GetFiles` / `File.ReadAllText` 读取 `*.run`，属于全局文件系统访问。
+
+### 根因
+
+- 日志与记录通过 `Godot.OS.GetUserDataDir()` 拼出 OS 路径，再用 `System.IO.File` / `Directory` 读写。
+- 历史记录选择器为了同时列出存档 1/2/3 和「未开 mod」目录的历史文件，直接遍历 `saves/history` 并读取原始 JSON。
+
+### 修复
+
+- 新增 `Code/Storage/ModData.cs`：封装 `ModStorage.For("SeedReview")`，提供 `WriteText/AppendText/ReadText/WriteBytes/ReadBytes/Delete/List/ShowFolder`。模组自有数据统一写到账户目录下的 `mod_data/seedreview-*/data/`。
+- `Code/Review/ReviewLog.cs`
+  - 复盘日志目录改为 `logs/{StartTime}_{Unix}`（不再把种子拼进目录名，因为 ModStorage 名称上限 72 字符）。
+  - 导出改为先在内存中打包 ZIP，再写到玩家在文件对话框中选择的目录（导出属于玩家显式选择的路径）。
+  - 新增 `ExportLatestLogsToStorage()`，供 `seedreview export` 写入模组存储 `exports/` 并打开目录。
+- `Code/Records/RecordStore.cs`：记录的增删改查全部走 `ModData`；文件名改为 `{StartTime}_{Id}.json`，去掉种子以避免超长名称被拒。
+- 新增 `Code/Records/GameHistory.cs`：用公开的 `RunHistorySaveManager.GetHistoryPath`、`GodotFileIo`、`MigrationManager.LoadSave<RunHistory>` 列出并读取存档 1/2/3（modded + 未开 mod）的历史，保留多存档浏览能力，同时不再直接读 `*.run`。
+- `Code/UI/HistoryPicker.cs` / `Code/UI/RecordPicker.cs`：改用 `GameHistory`；导出历史时用 `JsonSerializationUtility.ToJson(history)` 重新序列化。
+- `Code/UI/ImportDialog.cs`：去掉 `OS.GetUserDataDir()` 默认导出目录；导入/导出仍使用玩家在 `RitsuFileDialog` 中选择的路径。
+- `Code/Config/SettingsPage.cs`：新增「打开记录目录」按钮。
+- 其余规则核查：无原生代码 / `DllImport` / `NativeLibrary`（规则 1）；无启动或停止其他程序（规则 2）；无 `Assembly.Load*`、`ProjectSettings.LoadResourcePack`、`DynamicMethod` / `AssemblyBuilder`（规则 3）；无混淆或加密代码（规则 4）。Harmony 补丁属于规则 3 允许的范围。
+
+### 验证
+
+- `dotnet build SeedReview.csproj -c Release` 通过（0 警告 0 错误）。
+- 进入游戏后开启一局正常对局，确认 `mod_data/seedreview-*/data/records/` 生成记录，复盘时 `logs/<StartTime>_<Unix>/` 生成 `review-start.json` / `floors.jsonl` / `save-XXX.json`。
+- 设置页「打开记录目录」能打开模组存储目录；`seedreview export` 在 `exports/` 生成 ZIP。
+- 历史选择器仍能看到存档 1/2/3 的历史，复盘与导出正常。
+
+### 注意
+
+- 0.1.3 及更早版本写在 `%APPDATA%\SlayTheSpire2\SeedReview\` 的记录不再自动读取；需要时通过「导入记录复盘」逐个导入旧 JSON。
+
+---
+
 ## 2026-12-09 问号类型覆写尊重当前遗物/卡牌限制，非法类型顺延
 
 ### 现象

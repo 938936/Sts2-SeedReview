@@ -1,9 +1,8 @@
 using Godot;
-using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
-using MegaCrit.Sts2.Core.Saves.Managers;
+using SeedReview.Records;
 
 namespace SeedReview.UI;
 
@@ -133,38 +132,26 @@ internal static class HistoryPicker
         Refresh(currentProfile, 0);
     }
 
-    private readonly record struct HistoryFile(string Path, long StartTime);
+    private readonly record struct HistoryFile(GameHistory.Entry Entry, long StartTime);
 
     private static List<HistoryFile> ListFiles(int profile)
     {
-        var accountRoot = UserDataPathProvider.GetAccountScopedBasePath(null);
-        var candidates = new[]
-        {
-            UserDataPathProvider.GetProfileScopedBasePath(profile) + "/saves/history",
-            $"{accountRoot}/profile{profile}/saves/history"
-        }.Distinct();
-
-        // The game names each history file after its StartTime, so the directory listing can be
-        // sorted without parsing every record. Only the records on the current page are read.
+        // The game names each history file after its StartTime, so the listing can be sorted without
+        // parsing every record. Modded and vanilla history folders are merged; the modded file wins
+        // when both exist, because that is the one the current session writes to.
         var byName = new Dictionary<string, HistoryFile>(StringComparer.OrdinalIgnoreCase);
-        foreach (var relative in candidates)
+        foreach (var entry in GameHistory.List(profile))
         {
-            var path = ProjectSettings.GlobalizePath(relative);
-            if (!Directory.Exists(path))
-                continue;
-            foreach (var file in Directory.GetFiles(path, "*.run"))
-            {
-                var name = System.IO.Path.GetFileNameWithoutExtension(file);
-                var startTime = 0L;
-                if (long.TryParse(name, out var parsed))
-                    startTime = parsed;
-                byName.TryAdd(name, new HistoryFile(file, startTime));
-            }
+            var name = Path.GetFileNameWithoutExtension(entry.FileName);
+            var startTime = 0L;
+            if (long.TryParse(name, out var parsed))
+                startTime = parsed;
+            byName.TryAdd(name, new HistoryFile(entry, startTime));
         }
 
         return byName.Values
             .OrderByDescending(entry => entry.StartTime)
-            .ThenByDescending(entry => System.IO.Path.GetFileNameWithoutExtension(entry.Path), StringComparer.Ordinal)
+            .ThenByDescending(entry => Path.GetFileNameWithoutExtension(entry.Entry.FileName), StringComparer.Ordinal)
             .ToList();
     }
 
@@ -173,18 +160,12 @@ internal static class HistoryPicker
         var result = new List<(RunHistory History, string RawJson)>(count);
         foreach (var entry in files.Skip(offset).Take(count))
         {
-            try
-            {
-                var json = File.ReadAllText(entry.Path);
-                var read = JsonSerializationUtility.FromJson<RunHistory>(json);
-                if (read.Success && read.SaveData != null)
-                    result.Add((read.SaveData, json));
-            }
-            catch (Exception error)
-            {
-                Log.Warn(
-                    $"SeedReview: could not read history {System.IO.Path.GetFileName(entry.Path)}: {error.Message}");
-            }
+            var history = GameHistory.Load(entry.Entry);
+            if (history == null)
+                continue;
+            // The vanilla file is re-serialized: the export keeps the history readable and importable
+            // even though we no longer keep the raw bytes around.
+            result.Add((history, JsonSerializationUtility.ToJson(history)));
         }
         return result;
     }

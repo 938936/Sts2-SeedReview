@@ -49,7 +49,8 @@ SeedReview/
     ├── Patches/
     │   └── GamePatches.cs          # 全部 Harmony 补丁
     ├── Records/
-    │   ├── RecordStore.cs          # 详细记录磁盘存储
+    │   ├── GameHistory.cs          # 通过游戏存档 API 读取历史记录
+    │   ├── RecordStore.cs          # 详细记录存储（ModStorage）
     │   └── RunRecorder.cs          # 正常/复盘对局自动记录
     ├── Review/
     │   ├── PlanBuilder.cs          # 历史记录/详细记录 -> 复盘计划
@@ -57,7 +58,9 @@ SeedReview/
     │   ├── ReviewStarter.cs        # 启动复盘对局
     │   ├── RewardOverrides.cs      # 奖励覆写
     │   ├── RngOverrides.cs         # 随机数覆写
-    │   └── ReviewLog.cs            # 复盘日志
+    │   └── ReviewLog.cs            # 复盘日志（ModStorage）
+    ├── Storage/
+    │   └── ModData.cs              # ModStorage 封装（日志/记录/导出都在模组存储目录）
     └── UI/
         ├── HistoryPicker.cs        # 存档 1/2/3 历史选择器（分页 + 单条导出）
         ├── RecordPicker.cs         # 详细记录浏览器
@@ -214,12 +217,13 @@ SeedReview/
 #### `RecordStore`
 
 - 详细记录保存、读取、删除、导入。
-- 记录位置：
+- 记录位置（ModStorage，模组专属存储目录，不再使用 `%APPDATA%\SlayTheSpire2\SeedReview`）：
 
 ```text
-%APPDATA%\SlayTheSpire2\SeedReview\records
+%APPDATA%\SlayTheSpire2\steam\<SteamID>\mod_data\seedreview-c56c29b6d81d9eba\data\records
 ```
 
+- 文件名格式为 `{StartTime}_{Id}.json`。**不把种子写进文件名**：ModStorage 的名称上限是 72 个字符（含 `/`），长自定义种子加 32 位记录 Id 会超限被拒绝。
 - 通过 `StartTime + Seed + Id` 关联历史记录。
 - `FindCurrent(seed)`：读档时找最新的未完成记录。
 - `FindOpen(seed, startTime)`：进程重启后从磁盘找回未完成记录（主菜单放弃场景）。
@@ -228,9 +232,10 @@ SeedReview/
 ### 3.4 `UI` 目录
 
 - `HistoryPicker`：存档 1/2/3 历史记录选择器。
+  - 通过 `GameHistory`（游戏公开的 `RunHistorySaveManager` / `GodotFileIo` / `MigrationManager`）列出并读取历史，包含 modded 与未开 mod 两套存档目录；不再直接读 `*.run` 文件。
   - 按历史文件名中的 `StartTime` 排序，每页只解析当前页的 30 条记录。
   - 左右两侧分别是可自动换行的信息块和「复盘」「导出」按钮。
-  - 「导出」把原始 `.run` 内容原样写出，可再次导入或分享。
+  - 「导出」把 `RunHistory` 重新序列化为 JSON 写出（内容等价，可再次导入或分享）。
 - `RecordPicker`：详细记录浏览器，每页 30 条，并提供「全部 / 存档 1·2·3 / 未标记存档」分页，与原版历史选择页一致地区分记录来源。新记录直接保存 `ProfileId`，旧记录按 `StartTime` 匹配各存档历史文件。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。对局状态显示为「进行中 / 胜利 / 失败 / 放弃」，旧记录缺少胜负字段时回退为「已结束」。
 - 导出时先隐藏承载列表的 `Window`：嵌入式 Godot `Window` 始终位于普通 `CanvasLayer` 之上，若不隐藏会遮住 `RitsuFileDialog`；确认、取消或异常后恢复。
 - `MainMenuReviewButton`：在主菜单 RitsuLib 设置图标下方添加「复盘」按钮，点击后通过 `ModSettingsNavigator.RequestOpenByIds` 打开本 Mod 设置页。

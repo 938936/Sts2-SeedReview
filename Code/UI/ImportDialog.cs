@@ -75,6 +75,10 @@ internal static class ImportDialog
         }
     }
 
+    /// <summary>
+    /// Reads one file the player picked in the file dialog. The mod never searches the filesystem on
+    /// its own; the path only comes from <see cref="RitsuFileDialog" />.
+    /// </summary>
     private static string? ReadJson(string path)
     {
         if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
@@ -119,8 +123,6 @@ internal static class ExportDialogs
         var tree = Engine.GetMainLoop() as SceneTree;
         if (tree?.Root == null)
             return;
-        var exports = Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "exports");
-        Directory.CreateDirectory(exports);
         HideOwnerWindow(ownerWindow);
         try
         {
@@ -129,7 +131,6 @@ internal static class ExportDialogs
                 Title = "导出对局记录",
                 Mode = FileDialog.FileModeEnum.SaveFile,
                 StateKey = "SeedReview.export.record",
-                InitialDirectory = exports,
                 InitialFile = $"{record.StartTime}_{record.Seed}_{record.Id}.json",
                 Filters = ["*.json;SeedReview 记录"]
             }, paths =>
@@ -162,8 +163,6 @@ internal static class ExportDialogs
         var tree = Engine.GetMainLoop() as SceneTree;
         if (tree?.Root == null)
             return;
-        var exports = Path.Combine(Godot.OS.GetUserDataDir(), "SeedReview", "exports");
-        Directory.CreateDirectory(exports);
         HideOwnerWindow(ownerWindow);
         try
         {
@@ -172,7 +171,6 @@ internal static class ExportDialogs
                 Title = "导出原版历史记录",
                 Mode = FileDialog.FileModeEnum.SaveFile,
                 StateKey = "SeedReview.export.history",
-                InitialDirectory = exports,
                 InitialFile = $"{history.StartTime}_{history.Seed}.run",
                 Filters = ["*.run;原版历史记录", "*.json;JSON"]
             }, paths =>
@@ -182,6 +180,7 @@ internal static class ExportDialogs
                     return;
                 try
                 {
+                    // The destination is the path the player chose in the save-file dialog.
                     var path = paths[0];
                     if (!path.EndsWith(".run", StringComparison.OrdinalIgnoreCase) &&
                         !path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))

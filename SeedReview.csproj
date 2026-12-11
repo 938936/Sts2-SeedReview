@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>SeedReview</AssemblyName>
     <RootNamespace>SeedReview</RootNamespace>
-    <Version>0.1.3</Version>
+    <Version>0.1.4</Version>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <CopyModOnBuild Condition="'$(CopyModOnBuild)' == ''">true</CopyModOnBuild>
 
