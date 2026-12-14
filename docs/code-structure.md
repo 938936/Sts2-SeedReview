@@ -89,10 +89,11 @@ SeedReview/
 
 把输入转换为 `ReviewPlan`：
 
-- `FromHistory(RunHistory, DetailedRunRecord?)`
-  - 如果存在详细记录，生成随机数覆写模式计划。
+- `FromHistory(RunHistory, DetailedRunRecord?, ReviewMode? modeOverride = null)`
+  - 如果存在详细记录，默认生成随机数覆写模式计划。
   - 否则生成奖励序列覆写模式计划。
-- `FromDetailedRecord(DetailedRunRecord, RunHistory?)`
+  - `modeOverride` 用于版本提示后强制改用奖励序列覆写。
+- `FromDetailedRecord(DetailedRunRecord, RunHistory?, ReviewMode? modeOverride = null)`
   - 从导入的详细记录生成随机数覆写模式计划。
 - 负责：
   - 卡牌奖励分组
@@ -109,9 +110,16 @@ SeedReview/
 
 - 校验模式、是否已有对局等前置条件。
 - 处理历史记录 / 详细记录。
+- 随机数覆写前检查记录版本：`ReviewVersionGate.IsOutdated` 发现游戏或 Mod 版本不一致时，通过 `VersionWarningDialog` 让玩家选择奖励序列覆写或继续随机数覆写；选择结果作为 `PlanBuilder` 的 `modeOverride` 重新构建计划。
 - 构造 `Player`、`ActModel`、`ModifierModel`。
 - 调用 `NGame.Instance.StartNewSingleplayerRun(...)`。
 - 以 `isCustomGame: true` 启动对局。
+
+#### `ReviewVersionGate`
+
+- 读取当前游戏版本（`ReleaseInfoManager`）和本 Mod 清单版本（`ModHelper.GetLoadedMods`，回退到程序集版本）。
+- 规范化 `v0.1.5` / `0.1.5.0` 后与记录中的 `BuildId` / `ModVersion` 比较。
+- 旧记录没有 `ModVersion` 时视为旧版本；只有默认进入 `DetailedRandom` 模式时才提示，奖励序列覆写和原版历史记录复盘不受影响。旧记录被读档续写时会写入 `legacy` 标记，避免下一次存档把它误标成当前版本。
 
 #### `ReviewRuntime`
 
@@ -217,6 +225,7 @@ SeedReview/
 #### `RecordStore`
 
 - 详细记录保存、读取、删除、导入。
+- 导入的外部记录写入 `records` 目录，`ProfileId = 0`、`Imported = true`，在记录浏览器中固定归入「未指定存档」；已存在的同 `Id` 记录不会被重复导入覆盖。
 - 记录位置（ModStorage，模组专属存储目录，不再使用 `%APPDATA%\SlayTheSpire2\SeedReview`）：
 
 ```text
@@ -236,7 +245,8 @@ SeedReview/
   - 按历史文件名中的 `StartTime` 排序，每页只解析当前页的 30 条记录。
   - 左右两侧分别是可自动换行的信息块和「复盘」「导出」按钮。
   - 「导出」把 `RunHistory` 重新序列化为 JSON 写出（内容等价，可再次导入或分享）。
-- `RecordPicker`：详细记录浏览器，每页 30 条，并提供「全部 / 存档 1·2·3 / 未标记存档」分页，与原版历史选择页一致地区分记录来源。新记录直接保存 `ProfileId`，旧记录按 `StartTime` 匹配各存档历史文件。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。对局状态显示为「进行中 / 胜利 / 失败 / 放弃」，旧记录缺少胜负字段时回退为「已结束」。
+- `RecordPicker`：详细记录浏览器，每页 30 条，并提供「全部 / 存档 1·2·3 / 未指定存档」分页，与原版历史选择页一致地区分记录来源。新记录直接保存 `ProfileId`，旧记录按 `StartTime` 匹配各存档历史文件。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。对局状态显示为「进行中 / 胜利 / 失败 / 放弃」，旧记录缺少胜负字段时回退为「已结束」。
+- `VersionWarningDialog`：旧版本记录在随机数覆写前显示的版本提醒，绿色按钮为「使用奖励序列覆写模式复盘」，另一个按钮为「继续使用随机数覆盖复盘」；通过 `WindowKit.CreateDialog` 和 `WindowKit.ApplyRecommendedTone` 构建。
 - 导出时先隐藏承载列表的 `Window`：嵌入式 Godot `Window` 始终位于普通 `CanvasLayer` 之上，若不隐藏会遮住 `RitsuFileDialog`；确认、取消或异常后恢复。
 - `MainMenuReviewButton`：在主菜单 RitsuLib 设置图标下方添加「复盘」按钮，点击后通过 `ModSettingsNavigator.RequestOpenByIds` 打开本 Mod 设置页。
 - `WindowKit.AddInfoBlock` / `AddActionButton`：列表行的换行信息块和固定宽度操作按钮。
@@ -330,6 +340,7 @@ SeedReview/
 
 - 模式：`VanillaRewards` / `DetailedRandom`
 - 种子、角色、进阶、模式、自定义标记
+- 来源游戏版本 `BuildId` 与 Mod 版本 `ModVersion`（用于复盘日志和版本排查）
 - 幕列表
 - 修正项 JSON
 - 卡牌序列
@@ -367,6 +378,7 @@ HistoryPicker / ImportDialog / SeedReviewConsoleCmd
 ReviewStarter.StartFromHistory
         │
         ├── RecordStore.FindForHistory
+        ├── ReviewVersionGate.IsOutdated → VersionWarningDialog（随机数覆写且版本不同）
         ├── PlanBuilder.FromHistory
         ├── ReviewLog.Start
         └── ReviewRuntime.Pending(plan)

@@ -18,21 +18,29 @@ internal static class PlanBuilder
     public static readonly string[] Categories = ["Monster", "Elite", "Boss", "Shop", "Treasure"];
 
     /// <summary>
+    /// Review mode a detailed record defaults to. A record that is itself a replay keeps the
+    /// recorded mode; every other record can be replayed by restoring its RNG snapshots.
+    /// </summary>
+    public static ReviewMode DefaultMode(DetailedRunRecord record) =>
+        record.IsReview && record.ReviewMode is { } recordedMode
+            ? recordedMode
+            : ReviewMode.DetailedRandom;
+
+    /// <summary>
     /// True when the relic is recorded as a "direct reward" relic. Used by the recorder to
     /// attribute rewards handed out while the relic is being obtained.
     /// </summary>
     public static bool IsDirectRewardRelic(string relicId) => DirectRewardRelics.IsDirectReward(relicId);
 
-    public static ReviewPlan FromHistory(RunHistory history, DetailedRunRecord? details)
+    public static ReviewPlan FromHistory(RunHistory history, DetailedRunRecord? details,
+        ReviewMode? modeOverride = null)
     {
         var player = history.Players.FirstOrDefault();
         var plan = new ReviewPlan
         {
-            Mode = details != null
-                ? (details.IsReview && details.ReviewMode is { } recordedMode
-                    ? recordedMode
-                    : ReviewMode.DetailedRandom)
-                : ReviewMode.VanillaRewards,
+            Mode = modeOverride ?? (details != null
+                ? DefaultMode(details)
+                : ReviewMode.VanillaRewards),
             SourceId = details?.Id ?? $"history:{history.StartTime}",
             Seed = history.Seed,
             Character = player?.Character.ToString() ?? "",
@@ -40,7 +48,8 @@ internal static class PlanBuilder
             GameMode = (int)history.GameMode,
             IsCustom = history.IsCustomGame,
             StartTime = history.StartTime,
-            BuildId = history.BuildId,
+            BuildId = string.IsNullOrWhiteSpace(details?.BuildId) ? history.BuildId : details!.BuildId,
+            ModVersion = details?.ModVersion ?? "",
             Acts = history.Acts.Select(a => a.ToString()).ToList(),
             ModifierJson = history.Modifiers.Select(SerializeModifier).ToList()
         };
@@ -154,16 +163,15 @@ internal static class PlanBuilder
         return plan;
     }
 
-    public static ReviewPlan FromDetailedRecord(DetailedRunRecord record, RunHistory? history = null)
+    public static ReviewPlan FromDetailedRecord(DetailedRunRecord record, RunHistory? history = null,
+        ReviewMode? modeOverride = null)
     {
         if (history != null)
-            return FromHistory(history, record);
+            return FromHistory(history, record, modeOverride);
 
         var plan = new ReviewPlan
         {
-            Mode = record.IsReview && record.ReviewMode is { } recordedMode
-                ? recordedMode
-                : ReviewMode.DetailedRandom,
+            Mode = modeOverride ?? DefaultMode(record),
             SourceId = record.Id,
             Seed = record.Seed,
             Character = record.Character,
@@ -172,6 +180,7 @@ internal static class PlanBuilder
             IsCustom = record.IsCustom,
             StartTime = record.StartTime,
             BuildId = record.BuildId,
+            ModVersion = record.ModVersion,
             Acts = record.Acts.ToList(),
             ModifierJson = record.ModifierJson.ToList(),
             EventRngNodes = record.EventRngNodes.Select(CloneNode).ToList(),

@@ -103,6 +103,11 @@ internal static class RecordStore
                all.Where(r => r.Seed == seed).OrderByDescending(r => r.CreatedAt).FirstOrDefault();
     }
 
+    internal static DetailedRunRecord? FindById(string id) =>
+        string.IsNullOrWhiteSpace(id)
+            ? null
+            : LoadAll().FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
+
     internal static DetailedRunRecord? FindCurrent(string seed)
     {
         return LoadAll()

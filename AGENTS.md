@@ -34,9 +34,12 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - `Code/Review/RngOverrides.cs`：随机数覆写；只允许恢复 `RewardRngPolicy` 白名单中的 RNG。
 - `Code/Review/ReviewRuntime.cs`：当前复盘状态、房间键、序列分配与持久化。
 - `Code/Review/ReviewStarter.cs`：校验并启动复盘对局（原始种子/角色/进阶/模式，`isCustomGame: true`）。
+- `Code/Review/ReviewVersionGate.cs`：比较记录与当前游戏/Mod 版本；旧记录在随机数覆写前触发提示。
 - `Code/Records/RunRecorder.cs`：正常/复盘对局自动记录；`RecordStore.cs` 负责磁盘读写。
 - `Code/Patches/GamePatches.cs`：全部 Harmony 补丁，统一在这里找/加补丁。
 - `Code/UI/`：历史选择、记录浏览、导入导出、Godot 窗口辅助；`UiHelpers.cs` 负责关闭 RitsuLib 设置工作区（必须 `Pop` 子菜单栈，不能只 `Hide`）。
+  - `VersionWarningDialog.cs`：旧版本记录在随机数覆写前的模式选择弹窗。
+  - 导入的详细记录保存到 `records`，固定归入「未指定存档」（`ProfileId = 0` + `Imported`）。
 - `docs/code-structure.md`、`docs/development.md`：详细架构与开发说明。
 - `docs/troubleshooting.md`、`docs/development-experience.md`：问题定位流程与开发经验。
 - `docs/bugfixes.md`：历史问题修复记录（现象、根因、方案、验证）。
@@ -72,6 +75,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - 水晶球占卜事件（`CRYSTAL_SPHERE`）按需求显式跳过，不覆写奖励或随机数。
 - 修改 `SeedReview.json` 的 `id` 会导致设置和已有复盘存档失配；不要改。
 - `ReviewPlan` / `DetailedRunRecord` 是持久化 JSON 模型：字段只增不删，改名要加兼容。
+- 旧记录没有 `ModVersion` 时必须视为旧版本；版本提示只在默认进入 `DetailedRandom` 时出现，玩家选择奖励序列模式要让 `PlanBuilder` 用 `modeOverride` 重建计划（不能只改 `Mode`，否则奖励表不会生成）。
 
 ## 开发技巧
 

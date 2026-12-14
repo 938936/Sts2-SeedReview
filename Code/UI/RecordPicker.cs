@@ -67,7 +67,7 @@ internal static class RecordPicker
             tabDefinitions.Add((id == currentProfile ? $"存档 {id}（当前）" : $"存档 {id}",
                 record => ProfileOf(record, historyProfiles) == id));
         }
-        tabDefinitions.Add(("未标记存档", record => ProfileOf(record, historyProfiles) <= 0));
+        tabDefinitions.Add(("未指定存档", record => ProfileOf(record, historyProfiles) <= 0));
 
         var records = RecordStore.LoadAll();
         // Like the vanilla history picker, start on the current save slot when available.
@@ -193,13 +193,15 @@ internal static class RecordPicker
         }
         catch
         {
-            // Profile inference is best effort; unrecognised records stay in "未标记存档".
+            // Profile inference is best effort; unrecognised records stay in "未指定存档".
         }
         return result;
     }
 
     private static int ProfileOf(DetailedRunRecord record, IReadOnlyDictionary<long, int> historyProfiles)
     {
+        if (record.Imported)
+            return 0;
         if (record.ProfileId > 0)
             return record.ProfileId;
         return historyProfiles.TryGetValue(record.StartTime, out var profile) ? profile : 0;
@@ -222,13 +224,14 @@ internal static class RecordPicker
         }
 
         var time = DateTimeOffset.FromUnixTimeSeconds(record.StartTime).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-        var save = profileId > 0 ? $"存档 {profileId}" : "未标记存档";
+        var save = profileId > 0 ? $"存档 {profileId}" : "未指定存档";
         var status = StatusName(record);
         var mode = ModeName(record.GameMode) + (record.IsCustom ? "（自定义）" : "");
         var review = record.IsReview
             ? "  |  " + ReviewModeName(record.ReviewMode)
             : "";
-        return $"{time}  |  {save}  |  {character}  |  A{record.Ascension}  |  {mode}  |  种子 {record.Seed}  |  {record.Nodes.Count} 节点  |  {status}{review}";
+        var imported = record.Imported ? "  |  导入" : "";
+        return $"{time}  |  {save}  |  {character}  |  A{record.Ascension}  |  {mode}  |  种子 {record.Seed}  |  {record.Nodes.Count} 节点  |  {status}{review}{imported}";
     }
 
     private static string StatusName(DetailedRunRecord record)

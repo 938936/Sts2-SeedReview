@@ -10,6 +10,7 @@ using MegaCrit.Sts2.Core.Saves.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 using SeedReview.Models;
 using SeedReview.Records;
+using SeedReview.UI;
 using STS2RitsuLib.Ui.Toast;
 
 namespace SeedReview.Review;
@@ -30,35 +31,73 @@ internal static class ReviewStarter
             RitsuToastService.ShowWarning("目前仅支持标准和恐惧模式的历史记录。", "种子复盘");
             return;
         }
-        try
+
+        var details = FindDetails(history);
+
+        void Begin(ReviewMode? modeOverride)
         {
-            var details = RecordStore.FindForHistory(history);
-            var plan = PlanBuilder.FromHistory(history, details);
-            ReviewLog.Start(plan, history, sourceJson);
-            Start(plan);
+            try
+            {
+                var plan = PlanBuilder.FromHistory(history, details, modeOverride);
+                ReviewLog.Start(plan, history, sourceJson);
+                Start(plan);
+            }
+            catch (Exception error)
+            {
+                Log.Error($"SeedReview: failed to prepare history review: {error}");
+                RitsuToastService.ShowError($"复盘准备失败：{error.Message}", "种子复盘");
+            }
         }
-        catch (Exception error)
+
+        // Only the detailed random mode depends on the recorded RNG snapshots. Vanilla history
+        // reviews use the recorded reward sequence and stay valid across game updates.
+        if (details != null &&
+            PlanBuilder.DefaultMode(details) == ReviewMode.DetailedRandom &&
+            ReviewVersionGate.IsOutdated(
+                string.IsNullOrWhiteSpace(details.BuildId) ? history.BuildId : details.BuildId,
+                details.ModVersion))
         {
-            Log.Error($"SeedReview: failed to prepare history review: {error}");
-            RitsuToastService.ShowError($"复盘准备失败：{error.Message}", "种子复盘");
+            VersionWarningDialog.Show(
+                string.IsNullOrWhiteSpace(details.BuildId) ? history.BuildId : details.BuildId,
+                details.ModVersion,
+                () => Begin(ReviewMode.VanillaRewards),
+                () => Begin(null));
+            return;
         }
+
+        Begin(null);
     }
 
     internal static void StartFromRecord(DetailedRunRecord record)
     {
         if (!CanStart())
             return;
-        try
+
+        void Begin(ReviewMode? modeOverride)
         {
-            var plan = PlanBuilder.FromDetailedRecord(record);
-            ReviewLog.Start(plan, null, JsonSerializer.Serialize(record));
-            Start(plan);
+            try
+            {
+                var plan = PlanBuilder.FromDetailedRecord(record, null, modeOverride);
+                ReviewLog.Start(plan, null, JsonSerializer.Serialize(record));
+                Start(plan);
+            }
+            catch (Exception error)
+            {
+                Log.Error($"SeedReview: failed to prepare record review: {error}");
+                RitsuToastService.ShowError($"复盘准备失败：{error.Message}", "种子复盘");
+            }
         }
-        catch (Exception error)
+
+        if (PlanBuilder.DefaultMode(record) == ReviewMode.DetailedRandom &&
+            ReviewVersionGate.IsOutdated(record.BuildId, record.ModVersion))
         {
-            Log.Error($"SeedReview: failed to prepare record review: {error}");
-            RitsuToastService.ShowError($"复盘准备失败：{error.Message}", "种子复盘");
+            VersionWarningDialog.Show(record.BuildId, record.ModVersion,
+                () => Begin(ReviewMode.VanillaRewards),
+                () => Begin(null));
+            return;
         }
+
+        Begin(null);
     }
 
     private static bool CanStart()
@@ -69,6 +108,23 @@ internal static class ReviewStarter
             return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Finds the detailed record that belongs to a vanilla history entry. A storage failure must
+    /// not block the history review, so it falls back to the reward-sequence mode without details.
+    /// </summary>
+    private static DetailedRunRecord? FindDetails(RunHistory history)
+    {
+        try
+        {
+            return RecordStore.FindForHistory(history);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: could not look up detailed record for history: {error.Message}");
+            return null;
+        }
     }
 
     private static void Start(ReviewPlan plan)

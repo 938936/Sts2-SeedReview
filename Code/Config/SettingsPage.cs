@@ -23,6 +23,13 @@ internal static class SettingsPage
                 .AddSection("review", section => section
                     .WithTitle(ModSettingsText.Literal("复盘入口"))
                     .AddButton(
+                        "review_records",
+                        ModSettingsText.Literal("使用详细对局记录复盘"),
+                        ModSettingsText.Literal("选择详细记录"),
+                        () => RecordPicker.Show(ReviewStarter.StartFromRecord),
+                        ModSettingsButtonTone.Accent,
+                        ModSettingsText.Literal("查看、删除、导出单条记录或使用本 Mod 持久化的详细对局记录。记录会覆写奖励与节点随机数。"))
+                    .AddButton(
                         "review_history",
                         ModSettingsText.Literal("历史记录复盘"),
                         ModSettingsText.Literal("选择历史对局"),
@@ -35,14 +42,7 @@ internal static class SettingsPage
                         ModSettingsText.Literal("导入文件"),
                         ImportDialog.Show,
                         ModSettingsButtonTone.Normal,
-                        ModSettingsText.Literal("导入本 Mod 导出的对局记录（json / zip）或原版历史记录文件（.run）。"))
-                    .AddButton(
-                        "review_records",
-                        ModSettingsText.Literal("使用详细对局记录复盘"),
-                        ModSettingsText.Literal("查看记录"),
-                        () => RecordPicker.Show(ReviewStarter.StartFromRecord),
-                        ModSettingsButtonTone.Normal,
-                        ModSettingsText.Literal("查看、删除、导出单条记录或使用本 Mod 持久化的详细对局记录。记录会覆写奖励与节点随机数。"))
+                        ModSettingsText.Literal("导入本 Mod 导出的对局记录（json / zip）或原版历史记录文件（.run）。导入的详细记录保存在「未指定存档」。"))
                     .AddParagraph(
                         "review_note",
                         ModSettingsText.Literal(

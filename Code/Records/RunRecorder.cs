@@ -1,5 +1,4 @@
 using System.Text.Json;
-using MegaCrit.Sts2.Core.Debug;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Logging;
@@ -52,6 +51,8 @@ internal static class RunRecorder
             IsCustom = run.IsCustomGame,
             StartTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ProfileId = CurrentProfileId(),
+            BuildId = ReviewVersionGate.RawGameVersion,
+            ModVersion = ReviewVersionGate.CurrentModVersion,
             IsReview = ReviewRuntime.IsActive,
             ReviewMode = ReviewRuntime.Plan?.Mode,
             Acts = run.Acts.Select(a => a.Id.ToString()).ToList(),
@@ -77,6 +78,10 @@ internal static class RunRecorder
         Current.Completed = false;
         if (Current.ProfileId <= 0)
             Current.ProfileId = CurrentProfileId();
+        // A record written before ModVersion existed must keep flagging its mixed/old snapshots
+        // even after this version saves it again. The sentinel is never replaced by StampVersion.
+        if (string.IsNullOrWhiteSpace(Current.ModVersion) && Current.Nodes.Count > 0)
+            Current.ModVersion = ReviewVersionGate.LegacyVersion;
         if (ReviewRuntime.IsActive)
         {
             // Defensive: records written before the IsReview/ReviewMode fields existed still
@@ -298,7 +303,7 @@ internal static class RunRecorder
         Current.Seed = save.SerializableRng?.Seed ?? Current.Seed;
         if (Current.ProfileId <= 0)
             Current.ProfileId = CurrentProfileId();
-        Current.BuildId = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "";
+        StampVersion(Current);
         RecordStore.Save(Current);
     }
 
@@ -335,7 +340,7 @@ internal static class RunRecorder
 
         record.StartTime = save.StartTime;
         record.Seed = save.SerializableRng?.Seed ?? record.Seed;
-        record.BuildId = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "";
+        StampVersion(record);
         record.Completed = true;
         record.Victory = victory;
         record.Abandoned = abandoned;
@@ -366,6 +371,19 @@ internal static class RunRecorder
         CurrentNode = null;
         _currentOptionKey = null;
         _currentEventId = null;
+    }
+
+    /// <summary>
+    /// Stamps the versions that produced the RNG snapshots. Only fills empty fields: a record that
+    /// started on an older game/mod version and is resumed after an update keeps the original
+    /// version, so the review still warns that its snapshots may no longer replay correctly.
+    /// </summary>
+    private static void StampVersion(DetailedRunRecord record)
+    {
+        if (string.IsNullOrWhiteSpace(record.BuildId))
+            record.BuildId = ReviewVersionGate.RawGameVersion;
+        if (string.IsNullOrWhiteSpace(record.ModVersion))
+            record.ModVersion = ReviewVersionGate.CurrentModVersion;
     }
 
     private static int CurrentProfileId()

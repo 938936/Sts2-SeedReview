@@ -6,14 +6,26 @@ namespace SeedReview.UI;
 internal static class WindowKit
 {
     internal static (Window Window, VBoxContainer Content) CreateListWindow(string title, int width = 940, int height = 720)
+        => CreateWindow(title, width, height, false, new Vector2I(640, 480));
+
+    /// <summary>
+    ///     Small, non-resizable window used for modal questions such as the version warning. It uses
+    ///     the same margins and column layout as the list windows so buttons and labels line up.
+    /// </summary>
+    internal static (Window Window, VBoxContainer Content) CreateDialog(string title, int width = 640,
+        int height = 320)
+        => CreateWindow(title, width, height, true, new Vector2I(480, 220));
+
+    private static (Window Window, VBoxContainer Content) CreateWindow(string title, int width, int height,
+        bool resizable, Vector2I minSize)
     {
         var window = new Window
         {
             Title = title,
             Size = new Vector2I(width, height),
             Exclusive = true,
-            Unresizable = false,
-            MinSize = new Vector2I(640, 480)
+            Unresizable = !resizable,
+            MinSize = minSize
         };
         window.CloseRequested += window.QueueFree;
 
@@ -168,5 +180,47 @@ internal static class WindowKit
         dialog.Canceled += dialog.QueueFree;
         tree.Root.AddChild(dialog);
         dialog.PopupCentered();
+    }
+
+    /// <summary>
+    ///     Paints a button green so the recommended choice in a modal question stands out from the
+    ///     neutral buttons. Only the style boxes and font colours are overridden, so the button keeps
+    ///     the host theme's size and focus behaviour.
+    /// </summary>
+    internal static void ApplyRecommendedTone(Button button)
+    {
+        var normal = GreenStyle(Color.FromHtml("#2e7d32"));
+        var hover = GreenStyle(Color.FromHtml("#388e3c"));
+        var pressed = GreenStyle(Color.FromHtml("#1b5e20"));
+        var focus = GreenStyle(Color.FromHtml("#43a047"));
+        focus.BorderWidthLeft = 1;
+        focus.BorderWidthTop = 1;
+        focus.BorderWidthRight = 1;
+        focus.BorderWidthBottom = 1;
+        focus.BorderColor = Color.FromHtml("#81c784");
+
+        button.AddThemeStyleboxOverride("normal", normal);
+        button.AddThemeStyleboxOverride("hover", hover);
+        button.AddThemeStyleboxOverride("pressed", pressed);
+        button.AddThemeStyleboxOverride("focus", focus);
+        foreach (var name in new[] { "font_color", "font_hover_color", "font_pressed_color", "font_focus_color" })
+            button.AddThemeColorOverride(name, Colors.White);
+    }
+
+    private static StyleBoxFlat GreenStyle(Color color)
+    {
+        var style = new StyleBoxFlat
+        {
+            BgColor = color,
+            ContentMarginLeft = 14,
+            ContentMarginRight = 14,
+            ContentMarginTop = 6,
+            ContentMarginBottom = 6
+        };
+        style.CornerRadiusTopLeft = 4;
+        style.CornerRadiusTopRight = 4;
+        style.CornerRadiusBottomLeft = 4;
+        style.CornerRadiusBottomRight = 4;
+        return style;
     }
 }

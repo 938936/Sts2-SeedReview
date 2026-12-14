@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-12-14 版本差异时提示选择复盘模式，导入记录归档与复盘入口调整（0.1.5）
+
+### 现象
+
+- 游戏或 SeedReview 更新后，旧详细记录仍可直接进入「随机数覆写」复盘；若随机数机制已经变化，记录中的快照无法再复现原局奖励，玩家没有任何提示。
+- 导入的外部详细记录只用于立即开始复盘，没有保存到 `records` 目录，关闭后无法再次选择；记录浏览器也没有明确的「未指定存档」分类。
+- 复盘入口中「使用详细对局记录复盘」排在历史记录之后，按钮为普通样式，与高频使用顺序不符。
+
+### 根因
+
+- `DetailedRunRecord` 只保存游戏版本 `BuildId`，没有保存本 Mod 版本，复盘启动路径也没有版本检查。
+- `ImportDialog` 反序列化详细记录后直接调用 `ReviewStarter.StartFromRecord`，没有经过 `RecordStore`。
+- 设置页按钮顺序和 tone 是固定写死的。
+
+### 修复
+
+- `Code/Models/ReviewModels.cs`：`DetailedRunRecord` 新增 `ModVersion`（旧记录为空，视为旧版本）与 `Imported`（导入记录固定归入未指定存档）；`ReviewPlan` 新增 `ModVersion` 供日志记录来源版本。
+- 新增 `Code/Review/ReviewVersionGate.cs`：读取当前游戏版本（`ReleaseInfoManager`）与 Mod 清单版本（`ModHelper.GetLoadedMods`，回退程序集版本），规范化后比较；只有默认进入 `DetailedRandom` 且版本不一致时判定需要提示。
+- 新增 `Code/UI/VersionWarningDialog.cs`：显示提示文字、记录/当前版本，以及绿色「使用奖励序列覆写模式复盘」和普通「继续使用随机数覆盖复盘」两个按钮。
+- `Code/Review/ReviewStarter.cs`：开始复盘前检查版本；玩家选择结果作为 `PlanBuilder` 的 `modeOverride` 重新构建计划。历史和详细记录两条入口都覆盖。
+- `Code/Review/PlanBuilder.cs`：新增 `DefaultMode(record)`，`FromHistory` / `FromDetailedRecord` 接受可选 `modeOverride`，并写入 `ModVersion`。
+- `Code/Records/RunRecorder.cs`：创建、自动存档、结束时都写入当前游戏与 Mod 版本（只补齐空字段）；旧记录被读档续写时写入 `legacy`，不会把旧快照误标成当前版本。
+- `Code/UI/ImportDialog.cs` + `Code/Records/RecordStore.cs`：导入的详细记录保存到 `records`，`ProfileId = 0`、`Imported = true`；同 `Id` 已存在时不再重复写入，避免把本地记录改成未指定存档。
+- `Code/UI/RecordPicker.cs`：「未标记存档」改为「未指定存档」，导入记录强制归入该分类并显示「导入」。
+- `Code/UI/WindowKit.cs`：新增 `CreateDialog` 与 `ApplyRecommendedTone`（绿色按钮样式）。
+- `Code/Config/SettingsPage.cs`：复盘入口顺序改为详细记录 → 历史记录 → 导入；详细记录按钮改为蓝色并使用「选择详细记录」。
+- 版本号升级到 0.1.5（`SeedReview.csproj` / `SeedReview.json`）。
+
+### 验证
+
+- `dotnet build SeedReview.csproj -c Release` 通过（0 警告 0 错误）。
+- 使用没有 `ModVersion` 的旧记录开始复盘，弹出提示；选择奖励序列覆写后 `plan.Mode = VanillaRewards`，选择继续后 `plan.Mode = DetailedRandom`。
+- 版本一致的记录直接进入复盘，不弹提示。
+- 导入外部详细记录后，`records` 目录出现对应文件，记录浏览器「未指定存档」分页显示且带「导入」；导入后开始复盘，新对局记录出现在当前存档分页。
+- 设置页顺序和按钮颜色符合要求。
+
+---
+
 ## 2026-12-11 按官方 Workshop 模组规范改用 ModStorage 与游戏存档 API
 
 ### 现象

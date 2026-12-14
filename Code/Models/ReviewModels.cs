@@ -575,14 +575,28 @@ public sealed class DetailedRunRecord
     public long StartTime { get; set; }
     public long CreatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     public string BuildId { get; set; } = "";
+
+    /// <summary>
+    /// SeedReview version that wrote this record. Additive field: records created before version
+    /// tracking leave it empty and are treated as coming from an older mod version.
+    /// </summary>
+    public string ModVersion { get; set; } = "";
+
     public bool Completed { get; set; }
     public bool ExplicitlySaved { get; set; }
 
     /// <summary>
     /// Save slot the record was created in (1-3). Additive field: records written by older
-    /// versions leave it at 0 and are shown in the "未标记存档" tab.
+    /// versions leave it at 0 and are shown in the "未指定存档" tab.
     /// </summary>
     public int ProfileId { get; set; }
+
+    /// <summary>
+    /// True when the record was imported from an external file instead of being recorded locally.
+    /// Imported records are always shown under "未指定存档", even if their start time happens to
+    /// match a local history file of another save slot.
+    /// </summary>
+    public bool Imported { get; set; }
 
     /// <summary>
     /// Final outcome. Null for in-progress runs and for legacy records that predate these fields.
@@ -639,6 +653,13 @@ public sealed class ReviewPlan
     public bool IsCustom { get; set; }
     public long StartTime { get; set; }
     public string BuildId { get; set; } = "";
+
+    /// <summary>
+    /// SeedReview version of the source record. Used by the review log to explain why a version
+    /// warning was shown.
+    /// </summary>
+    public string ModVersion { get; set; } = "";
+
     public long CreatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     public List<string> Acts { get; set; } = new();
     public List<string> ModifierJson { get; set; } = new();

@@ -62,6 +62,20 @@ internal static class ImportDialog
             var record = JsonSerializer.Deserialize<DetailedRunRecord>(json);
             if (record != null)
             {
+                if (string.IsNullOrWhiteSpace(record.Id))
+                    record.Id = Guid.NewGuid().ToString("N");
+
+                // Imported records have no local save slot: keep them in the records folder under
+                // the "未指定存档" category so they can be picked again later. Re-importing a record
+                // that already exists (for example one of our own exports) keeps its original slot.
+                if (RecordStore.FindById(record.Id) == null)
+                {
+                    record.ProfileId = 0;
+                    record.Imported = true;
+                    RecordStore.Save(record);
+                    Log.Info($"SeedReview: imported detailed record id={record.Id} seed={record.Seed} " +
+                             $"game={record.BuildId} mod={record.ModVersion}.");
+                }
                 ReviewStarter.StartFromRecord(record);
                 return;
             }
