@@ -36,7 +36,8 @@ internal static class VersionWarningDialog
             $"当前版本：游戏 {currentGame}，SeedReview {currentMod}", 13);
 
         WindowKit.AddLabel(content,
-            "奖励序列覆写直接使用记录中的奖励列表，不依赖旧版本的随机数，是更稳妥的选择。", 13);
+            "奖励序列覆写直接使用记录中的奖励列表，不依赖旧版本的随机数，是更稳妥的选择。\n" +
+            "但是，奖励序列覆写模式将无法覆盖部分事件和遗物的奖励。", 13);
 
         content.AddChild(new Control { SizeFlagsVertical = Control.SizeFlags.ExpandFill });
 

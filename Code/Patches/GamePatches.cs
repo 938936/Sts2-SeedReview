@@ -294,7 +294,7 @@ internal static class CardRewardPopulatePatch
             group.Cards.AddRange(cards.Select(c => CardRef.From(c.Card.ToSerializable())));
         }
         var relicId = RelicRewardSource.SourceOf(__instance);
-        RunRecorder.CardReward(group, relicId);
+        RunRecorder.CardReward(group, relicId, RewardOverrides.IsEventExtraReward(__instance));
     }
 }
 
@@ -311,7 +311,7 @@ internal static class PotionRewardPopulatePatch
             return;
         var potion = RewardOverrides.PotionOf(__instance);
         RunRecorder.PotionReward(new PotionSlot { PotionId = potion?.Id.ToString() },
-            RelicRewardSource.SourceOf(__instance));
+            RelicRewardSource.SourceOf(__instance), RewardOverrides.IsEventExtraReward(__instance));
     }
 }
 
@@ -392,6 +392,24 @@ internal static class RelicRewardPopulatePatch
     {
         if (ReviewRuntime.IsActive)
             RewardOverrides.ApplyRelicReward(__instance);
+        if (RunRecorder.Recording && __instance.Relic is { } relic)
+            RunRecorder.MarkEventExtraRelic(relic, RewardOverrides.IsEventExtraReward(__instance));
+    }
+}
+
+[HarmonyPatch(typeof(SpecialCardReward), nameof(SpecialCardReward.Populate))]
+internal static class SpecialCardRewardPopulatePatch
+{
+    private static void Postfix(SpecialCardReward __instance)
+    {
+        if (ReviewRuntime.IsActive)
+            RewardOverrides.ApplySpecialCardReward(__instance);
+        if (!RunRecorder.Recording || __instance.Player?.RunState is not RunState ||
+            !RewardOverrides.IsEventExtraReward(__instance))
+            return;
+        var card = RewardOverrides.CardOf(__instance);
+        if (card != null)
+            RunRecorder.SpecialCardReward(CardRef.From(card.ToSerializable()), eventExtra: true);
     }
 }
 
@@ -542,7 +560,7 @@ internal static class RelicObtainPatch
 
         // Also record relics obtained during review runs.
         if (RunRecorder.Recording)
-            RunRecorder.RelicReward(relicId, run, player);
+            RunRecorder.RelicReward(relic, run, player);
     }
 }
 

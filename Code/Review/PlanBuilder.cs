@@ -66,7 +66,7 @@ internal static class PlanBuilder
             foreach (var node in details.Nodes)
             {
                 var category = CategoryOf(node.MapPointType, node.RoomType);
-                if (category == null)
+                if (category == null || RegularRewardsCancelled(details, node))
                     continue;
                 plan.RngSequence(category)!.Entries.Add(new RngNode
                 {
@@ -75,6 +75,8 @@ internal static class PlanBuilder
                     MapPointType = node.MapPointType,
                     RoomType = node.RoomType,
                     ModelId = node.ModelId,
+                    IsOptionalEventCombat = IsOptionalEventCombat(details, node),
+                    OptionalEventOptionKey = node.OptionalEventOptionKey,
                     Snapshot = node.Snapshot
                 });
             }
@@ -197,7 +199,7 @@ internal static class PlanBuilder
         foreach (var node in record.Nodes)
         {
             var category = CategoryOf(node.MapPointType, node.RoomType);
-            if (category == null)
+            if (category == null || RegularRewardsCancelled(record, node))
                 continue;
             plan.RngSequence(category)!.Entries.Add(new RngNode
             {
@@ -206,6 +208,8 @@ internal static class PlanBuilder
                 MapPointType = node.MapPointType,
                 RoomType = node.RoomType,
                 ModelId = node.ModelId,
+                IsOptionalEventCombat = IsOptionalEventCombat(record, node),
+                OptionalEventOptionKey = node.OptionalEventOptionKey,
                 Snapshot = node.Snapshot
             });
         }
@@ -323,15 +327,17 @@ internal static class PlanBuilder
     /// </summary>
     private static void PopulateRecordedRewards(ReviewPlan plan, DetailedRunRecord record)
     {
-        // Only the reward-sequence mode consumes these tables. DetailedRandom replays RNG only.
-        if (plan.Mode != ReviewMode.VanillaRewards)
-            return;
+        // VanillaRewards consumes every table. DetailedRandom keeps the same tables available for
+        // optional event combats (and for a later combat that consumes an optional-combat RNG node),
+        // whose regular rewards are overridden after the fight.
 
         // Older or partially written records may not contain any reward table at all. In that case
         // leave the sequences empty so the review falls back to the previous RNG-only behaviour.
         var hasRecordedRewards = record.Nodes.Any(n =>
             n.CardRewards.Count > 0 || n.PotionRewards.Count > 0 || n.Merchant != null ||
-            n.EventOptions.Any(o => o.WasChosen && (o.CardGroups.Count > 0 || o.PotionSlots.Count > 0)));
+            IsOptionalEventCombat(record, n) ||
+            n.EventOptions.Any(o => o.WasChosen &&
+                (o.CardGroups.Count > 0 || o.PotionSlots.Count > 0 || o.Relics.Count > 0)));
         if (!hasRecordedRewards)
             return;
 
@@ -385,9 +391,22 @@ internal static class PlanBuilder
                         relic.CardGroups.AddRange(node.CardRewards.Select(CloneGroup));
                     }
                 }
-                else if (category != "Treasure")
+                else if (category != "Treasure" && !RegularRewardsCancelled(record, node))
                 {
                     var cardSequence = plan.CardSequence(category);
+                    var potionSequence = plan.PotionSequence(category);
+                    var rngNode = plan.RngSequence(category)?.Entries.FirstOrDefault(n =>
+                        n.Act == node.Act && n.Floor == node.Floor && n.MapPointType == node.MapPointType &&
+                        n.RoomType == node.RoomType && n.ModelId == node.ModelId &&
+                        n.CardSequenceIndex < 0);
+                    if (rngNode != null)
+                    {
+                        // Multiple card groups may belong to one room. Store the flattened reward
+                        // start indices instead of assuming RNG and reward entries are 1:1 globally.
+                        rngNode.CardSequenceIndex = cardSequence?.Entries.Count ?? -1;
+                        rngNode.PotionSequenceIndex = potionSequence?.Entries.Count ?? -1;
+                    }
+
                     if (cardSequence != null)
                     {
                         if (node.CardRewards.Count == 0)
@@ -396,7 +415,6 @@ internal static class PlanBuilder
                             cardSequence.Entries.AddRange(node.CardRewards.Select(CloneGroup));
                     }
 
-                    var potionSequence = plan.PotionSequence(category);
                     if (potionSequence != null)
                     {
                         if (node.PotionRewards.Count == 0)
@@ -409,6 +427,8 @@ internal static class PlanBuilder
 
             if (IsEventNode(node))
                 PopulateEventRewards(plan, node);
+            if (IsOptionalEventCombat(record, node))
+                PopulateOptionalEventCombatRewards(plan, record, node);
         }
     }
 
@@ -437,6 +457,9 @@ internal static class PlanBuilder
             }
             record.CardGroups.AddRange(option.CardGroups.Select(CloneGroup));
             record.PotionSlots.AddRange(option.PotionSlots.Select(ClonePotion));
+            foreach (var relicId in option.Relics)
+                if (!record.Relics.Contains(relicId))
+                    record.Relics.Add(relicId);
         }
 
         // Rewards that were recorded on the node itself (for example a card reward granted
@@ -453,6 +476,76 @@ internal static class PlanBuilder
         }
         target.CardGroups.AddRange(node.CardRewards.Select(CloneGroup));
         target.PotionSlots.AddRange(node.PotionRewards.Select(ClonePotion));
+    }
+
+    private static bool IsOptionalEventCombat(DetailedRunRecord record, DetailedNodeRecord node)
+    {
+        if (node.IsOptionalEventCombat)
+            return true;
+        if (node.RoomType != nameof(RoomType.Monster) &&
+            node.RoomType != nameof(RoomType.Elite) &&
+            node.RoomType != nameof(RoomType.Boss))
+            return false;
+        // Older records did not store the marker. Event-driven combats are the only nodes that
+        // share an act/floor with a separate Event node.
+        return record.Nodes.Any(other => other.Act == node.Act && other.Floor == node.Floor &&
+            other.MapPointType == node.MapPointType && IsEventNode(other) && other.ModelId != node.ModelId);
+    }
+
+    private static bool RegularRewardsCancelled(DetailedRunRecord record, DetailedNodeRecord node)
+    {
+        if (node.RegularRewardsCancelled)
+            return true;
+        if (!IsOptionalEventCombat(record, node) || string.IsNullOrWhiteSpace(node.ModelId))
+            return false;
+        try
+        {
+            return ModelDb.GetByIdOrNull<EncounterModel>(ModelId.Deserialize(node.ModelId))?
+                .ShouldGiveRewards == false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void PopulateOptionalEventCombatRewards(ReviewPlan plan, DetailedRunRecord runRecord,
+        DetailedNodeRecord node)
+    {
+        var parent = runRecord.Nodes.FirstOrDefault(other => other.Act == node.Act &&
+            other.Floor == node.Floor && other.MapPointType == node.MapPointType && IsEventNode(other));
+        if (parent?.ModelId == null)
+            return;
+        var optionKey = !string.IsNullOrWhiteSpace(node.OptionalEventOptionKey)
+            ? node.OptionalEventOptionKey
+            : parent.EventOptions.LastOrDefault(o => o.WasChosen &&
+                !o.OptionKey.StartsWith("PROCEED", StringComparison.OrdinalIgnoreCase))?.OptionKey ?? "";
+        var record = plan.Events.FirstOrDefault(e => e.EventId == parent.ModelId && e.OptionKey == optionKey);
+        if (record == null)
+        {
+            record = new EventRewardRecord { EventId = parent.ModelId, OptionKey = optionKey };
+            plan.Events.Add(record);
+        }
+        record.HasOptionalCombat = true;
+
+        foreach (var option in node.EventOptions.Where(o => o.WasChosen))
+        {
+            if (!string.IsNullOrEmpty(optionKey) && option.OptionKey != optionKey)
+                continue;
+            record.CardGroups.AddRange(option.CardGroups.Select(CloneGroup));
+            record.PotionSlots.AddRange(option.PotionSlots.Select(ClonePotion));
+            foreach (var relicId in option.Relics)
+                if (!record.Relics.Contains(relicId))
+                    record.Relics.Add(relicId);
+        }
+
+        // Older optional Monster combats had no normal relic drop, so their node-level relic list
+        // is an unambiguous fallback for event-extra relics. Cards and potions cannot be split this
+        // way because those lists also contain the regular combat rewards.
+        if (node.RoomType == nameof(RoomType.Monster) && node.EventOptions.All(o => o.Relics.Count == 0))
+            foreach (var relicId in node.RelicRewards)
+                if (!record.Relics.Contains(relicId))
+                    record.Relics.Add(relicId);
     }
 
     private static RewardGroup CloneGroup(RewardGroup group) => group.Copy();
@@ -720,6 +813,10 @@ internal static class PlanBuilder
         MapPointType = node.MapPointType,
         RoomType = node.RoomType,
         ModelId = node.ModelId,
+        IsOptionalEventCombat = node.IsOptionalEventCombat,
+        OptionalEventOptionKey = node.OptionalEventOptionKey,
+        CardSequenceIndex = node.CardSequenceIndex,
+        PotionSequenceIndex = node.PotionSequenceIndex,
         Snapshot = node.Snapshot
     };
 }

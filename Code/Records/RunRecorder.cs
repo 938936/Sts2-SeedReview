@@ -19,6 +19,7 @@ internal static class RunRecorder
     internal static DetailedNodeRecord? CurrentNode { get; private set; }
     private static string? _currentOptionKey;
     private static string? _currentEventId;
+    private static readonly HashSet<RelicModel> EventExtraRelics = new();
 
     /// <summary>
     /// Set while a direct-reward relic is being obtained, so rewards generated inside
@@ -28,7 +29,11 @@ internal static class RunRecorder
 
     internal static void BeginRelicReward(string relicId) => ActiveRelicRewardId = relicId;
 
-    internal static void ClearRelicReward() => ActiveRelicRewardId = null;
+    internal static void ClearRelicReward()
+    {
+        ActiveRelicRewardId = null;
+        EventExtraRelics.Clear();
+    }
 
     // Review runs are recorded too: the player may want to review the review run again.
     // ReviewRuntime only controls reward/RNG overrides, not whether a detailed record exists.
@@ -106,6 +111,8 @@ internal static class RunRecorder
         var modelId = room.ModelId?.ToString();
         var floor = run.TotalFloor;
         var act = run.CurrentActIndex + 1;
+        var optionalCombat = room is CombatRoom { ParentEventId: not null } eventCombat ? eventCombat : null;
+        var optionalEventOptionKey = optionalCombat == null ? null : _currentOptionKey;
 
         var node = Current!.Nodes.LastOrDefault(n =>
             n.Act == act && n.Floor == floor && n.RoomType == roomType && n.ModelId == modelId);
@@ -123,6 +130,14 @@ internal static class RunRecorder
                 Relics = player.Relics.Select(r => r.Id.ToString()).ToList()
             };
             Current.Nodes.Add(node);
+        }
+
+        if (optionalCombat != null)
+        {
+            node.IsOptionalEventCombat = true;
+            node.RegularRewardsCancelled = !optionalCombat.Encounter.ShouldGiveRewards;
+            if (!string.IsNullOrWhiteSpace(optionalEventOptionKey))
+                node.OptionalEventOptionKey = optionalEventOptionKey;
         }
 
         CurrentNode = node;
@@ -188,13 +203,18 @@ internal static class RunRecorder
         _currentOptionKey = key;
     }
 
-    internal static void CardReward(RewardGroup group, string? relicId = null)
+    internal static void CardReward(RewardGroup group, string? relicId = null, bool eventExtra = false)
     {
         if (!Recording || CurrentNode == null || group.Cards.Count == 0)
             return;
         if (relicId != null)
         {
             RelicTrigger(relicId).CardGroups.Add(group);
+            return;
+        }
+        if (eventExtra)
+        {
+            EventExtraOption().CardGroups.Add(group);
             return;
         }
         var option = FindOption();
@@ -204,13 +224,25 @@ internal static class RunRecorder
             CurrentNode.CardRewards.Add(group);
     }
 
-    internal static void PotionReward(PotionSlot slot, string? relicId = null)
+    internal static void SpecialCardReward(CardRef card, bool eventExtra)
+    {
+        var group = new RewardGroup();
+        group.Cards.Add(card);
+        CardReward(group, eventExtra: eventExtra);
+    }
+
+    internal static void PotionReward(PotionSlot slot, string? relicId = null, bool eventExtra = false)
     {
         if (!Recording || CurrentNode == null)
             return;
         if (relicId != null)
         {
             RelicTrigger(relicId).PotionSlots.Add(slot);
+            return;
+        }
+        if (eventExtra)
+        {
+            EventExtraOption().PotionSlots.Add(slot);
             return;
         }
         var option = FindOption();
@@ -231,12 +263,27 @@ internal static class RunRecorder
         return trigger;
     }
 
-    internal static void RelicReward(string relicId, RunState run, Player player)
+    internal static void MarkEventExtraRelic(RelicModel relic, bool eventExtra)
+    {
+        if (eventExtra)
+            EventExtraRelics.Add(relic);
+        else
+            EventExtraRelics.Remove(relic);
+    }
+
+    internal static void RelicReward(RelicModel relic, RunState run, Player player)
     {
         if (!Recording || CurrentNode == null)
             return;
+        var relicId = relic.Id.ToString();
         if (!CurrentNode.RelicRewards.Contains(relicId))
             CurrentNode.RelicRewards.Add(relicId);
+        if (EventExtraRelics.Remove(relic))
+        {
+            var option = EventExtraOption();
+            if (!option.Relics.Contains(relicId))
+                option.Relics.Add(relicId);
+        }
 
         if (Current!.RelicRngNodes.All(n => n.ModelId != relicId || n.Floor != run.TotalFloor))
         {
@@ -371,6 +418,7 @@ internal static class RunRecorder
         CurrentNode = null;
         _currentOptionKey = null;
         _currentEventId = null;
+        EventExtraRelics.Clear();
     }
 
     /// <summary>
@@ -397,6 +445,21 @@ internal static class RunRecorder
             // Profile may not be initialized yet (for example during early startup).
             return 0;
         }
+    }
+
+    private static EventOptionRecord EventExtraOption()
+    {
+        var key = !string.IsNullOrWhiteSpace(CurrentNode?.OptionalEventOptionKey)
+            ? CurrentNode!.OptionalEventOptionKey
+            : _currentOptionKey ?? "";
+        var option = CurrentNode!.EventOptions.FirstOrDefault(o => o.OptionKey == key);
+        if (option == null)
+        {
+            option = new EventOptionRecord { OptionKey = key, WasChosen = true };
+            CurrentNode.EventOptions.Add(option);
+        }
+        option.WasChosen = true;
+        return option;
     }
 
     private static EventOptionRecord? FindOption()

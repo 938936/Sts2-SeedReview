@@ -44,8 +44,37 @@ internal static class ImportDialog
                 return;
             }
 
+            ImportJson(json, error => RitsuToastService.ShowError(error, "种子复盘"));
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: file import failed: {error}");
+            RitsuToastService.ShowError($"导入失败：{error.Message}", "种子复盘");
+        }
+    }
+
+    /// <summary>
+    ///     Imports either supported JSON format. The optional callback runs after validation and
+    ///     persistence but before starting the review, allowing a text-input window to close first.
+    /// </summary>
+    internal static bool ImportJson(string json, Action<string> showError, Action? beforeStart = null)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                showError("请先粘贴详细记录或原版历史记录。");
+                return false;
+            }
+
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                showError("内容不是有效的详细记录或原版历史记录。");
+                return false;
+            }
+
             var isHistory = root.TryGetProperty("map_point_history", out _) ||
                             root.TryGetProperty("players", out _) && root.TryGetProperty("seed", out _) &&
                             !root.TryGetProperty("Nodes", out _);
@@ -54,13 +83,20 @@ internal static class ImportDialog
                 var read = JsonSerializationUtility.FromJson<RunHistory>(json);
                 if (read.Success && read.SaveData != null)
                 {
+                    beforeStart?.Invoke();
                     ReviewStarter.StartFromHistory(read.SaveData, json);
-                    return;
+                    return true;
                 }
+
+                showError("原版历史记录格式无效，无法读取对局数据。");
+                return false;
             }
 
             var record = JsonSerializer.Deserialize<DetailedRunRecord>(json);
-            if (record != null)
+            if (record != null &&
+                root.TryGetProperty("Nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array &&
+                root.TryGetProperty("Seed", out _) && root.TryGetProperty("Character", out _) &&
+                !string.IsNullOrWhiteSpace(record.Seed))
             {
                 if (string.IsNullOrWhiteSpace(record.Id))
                     record.Id = Guid.NewGuid().ToString("N");
@@ -76,16 +112,19 @@ internal static class ImportDialog
                     Log.Info($"SeedReview: imported detailed record id={record.Id} seed={record.Seed} " +
                              $"game={record.BuildId} mod={record.ModVersion}.");
                 }
+                beforeStart?.Invoke();
                 ReviewStarter.StartFromRecord(record);
-                return;
+                return true;
             }
 
-            RitsuToastService.ShowError("文件不是有效的种子复盘记录。", "种子复盘");
+            showError("内容不是有效的详细记录或原版历史记录。");
+            return false;
         }
         catch (Exception error)
         {
-            Log.Error($"SeedReview: import failed: {error}");
-            RitsuToastService.ShowError($"导入失败：{error.Message}", "种子复盘");
+            Log.Error($"SeedReview: JSON import failed: {error}");
+            showError($"导入失败：{error.Message}");
+            return false;
         }
     }
 

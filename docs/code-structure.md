@@ -64,7 +64,8 @@ SeedReview/
     └── UI/
         ├── HistoryPicker.cs        # 存档 1/2/3 历史选择器（分页 + 单条导出）
         ├── RecordPicker.cs         # 详细记录浏览器
-        ├── ImportDialog.cs         # 导入/导出文件对话框
+        ├── ImportDialog.cs         # 导入/导出文件对话框与共享 JSON 导入校验
+        ├── ClipboardImportDialog.cs # 剪贴板/手动粘贴导入窗口
         ├── MainMenuReviewButton.cs # 主菜单 RitsuLib 图标下方的复盘快捷按钮
         ├── WindowKit.cs            # Godot 窗口辅助
         └── UiHelpers.cs            # 关闭 RitsuLib 设置工作区（弹出子菜单栈）
@@ -479,6 +480,38 @@ RelicCmd.Obtain Prefix
 > 药水，`PlanBuilder.PopulateRelicTriggers` 汇总成 `ReviewPlan.Relics`（可重复
 > 触发的遗物按顺序排队）。随机数覆写模式下只覆写“被标记来源”的遗物奖励，
 > 房间自身的奖励仍然交给随机数。
+
+#### 5.3.1 可选事件战斗
+
+```text
+记录（RunRecorder.EnterRoom / 奖励 Populate）
+  │
+  ├── 事件节点：EventRngNodes + 事件选项
+  └── CombatRoom.ParentEventId != null 的战斗节点
+        ├── IsOptionalEventCombat + OptionalEventOptionKey
+        ├── RegularRewardsCancelled = !Encounter.ShouldGiveRewards
+        ├── 常规奖励：CardRewards / PotionRewards
+        └── 额外奖励：EventOptions 中的卡牌 / 药水 / 遗物
+
+计划（PlanBuilder）
+  │
+  ├── 常规 RNG / 卡牌 / 药水序列：保留可选战斗标记；无常规奖励的可选战斗不占位
+  └── 事件奖励表：HasOptionalCombat + 实际战斗选项 + 额外奖励
+
+复盘（DetailedRandom）
+  │
+  ├── 未进入事件战斗：常规战斗序列不前进
+  ├── 当前为可选事件战斗，或当前 RNG 节点来自可选事件战斗
+  │     └── 战斗结束后按常规卡牌 / 药水序列覆写
+  ├── 可选战斗无常规奖励：不消费常规 RNG / 奖励序列
+  └── 额外奖励：仅在“事件 + 当前选项 + 原局进入战斗”一致时覆写
+```
+
+- 常规覆写按 `RngNode.CardSequenceIndex` / `PotionSequenceIndex` 对齐当前 RNG 节点，并加房间内奖励组序号；不能再用 RNG 与奖励各自独立的 `Next`，否则会重复上一场奖励。旧计划缺少索引时回退到 RNG 节点序号。
+- 先进入可选战斗再 SL 回事件时，`RollbackOptionalEventCombat` 通过 `ReleaseAt` 撤销该战斗的 RNG 和常规奖励区间；改选不战斗时节点留给下一场，普通战斗分配不回滚。恢复已完成战斗的房间栈基座不进入此路径。
+- 旧记录没有来源字段时，`PlanBuilder.IsOptionalEventCombat` 通过同幕同层、同地图点类型的事件与战斗节点推导；旧版训练假人通过模型 `ShouldGiveRewards` 排除。普通可选战斗的旧节点 `RelicRewards` 作为额外遗物回退，旧卡牌/药水不做这种混合来源猜测。
+- `CombatRoom.ExtraRewards` 按奖励实例识别；训练假人战斗结束返回事件后产生的额外奖励，通过同一地图点的双房间历史识别。
+- 额外遗物在 `RelicReward.Populate` 时记录最终模型与来源，`RelicCmd.Obtain` 再写入对应事件选项；特殊卡牌只记录事件额外来源，不混入普通战斗特殊奖励。
 
 ### 5.4 自动记录
 

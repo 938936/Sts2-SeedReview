@@ -322,6 +322,10 @@ ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > :
 - 复盘对局记录必须保存原复盘方式；再次复盘时沿用相同方式，不能在 `VanillaRewards` 与 `DetailedRandom` 之间切换。
 - 问号节点类型必须按 `ReviewPlan.UnknownRooms` 的顺序覆写（在 `UnknownMapPointOdds.Roll` 的 Postfix），不能在房间入口恢复 `UnknownMapPoint`；覆写前必须用 `Hook.ModifyUnknownMapPointRoomTypes` + 当前权重 + 黑名单计算合法类型，非法类型顺延，序列耗尽后不再强制类型。
 - 宝箱节点（含问号开出的宝箱）按 `Treasure` 序列恢复 `RunRngType.TreasureRoomRelics`，保证遗物稀有度一致。
+- 可选事件战斗必须区分常规与事件额外奖励：未进入战斗时常规序列不动；当前是事件战斗或使用其 RNG 节点时，战斗结束后覆写常规奖励；额外奖励按事件 + 实际选项匹配，原局未进入战斗则自然生成。
+- 常规覆写按 `RngNode.CardSequenceIndex` / `PotionSequenceIndex` 加房间内奖励组序号取项；同一房间多组奖励会使 RNG 与扁平奖励条目不满足 1:1，禁止简单用 RNG 序号替代全部奖励索引。
+- 先进入可选战斗再 SL 回事件时必须撤销该战斗的 RNG/常规奖励分配，使用 `ReleaseAt` 精确回滚；不要撤销普通战斗，也不要在恢复已完成战斗或事件正常 Resume 时回滚。
+- `Encounter.ShouldGiveRewards = false` 的可选战斗（如训练假人）不占常规 RNG/奖励序列；不要为它补空项，否则后续战斗会错位。
 - 不要恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi` 等战斗随机流。
 - 修改 `RewardRngPolicy` 前必须确认不会影响战斗。
 

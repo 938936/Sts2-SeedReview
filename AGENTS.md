@@ -66,6 +66,9 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - 随机数覆写是“恢复快照 + 奖励自然消费随机流”，随机流会顺着原局后续位置前进：没有录制节点的房间必须使用“序列结束随机数”检查点（`ReviewPlan.SequenceEndRng`，进入时 `RngOverrides.ApplySequenceEnd` 覆写、`RunManager.RoomExited` 时回填），否则后续房间会依次复现原局更靠后的奖励。
 - 房间内部还可能发生录制节点恢复（宝箱/精英遗物 `ApplyForRelic`、录制事件等）：恢复前必须调用 `RememberSequenceEndBeforeReplay` 把倒回前的状态写回检查点，并让退出回填按 `MergeForward` 只前进不回退，否则检查点会被倒回录制区间，精英/战斗奖励会再次复现原局。
 - 遗物直接奖励要记录来源并按序列覆写：`RelicRewardSource` 标记奖励实例，详细记录写入 `DetailedNodeRecord.RelicTriggers`，计划汇总到 `ReviewPlan.Relics`；可重复触发的遗物（`TINY_MAILBOX`、`DREAM_CATCHER`）按触发顺序消费，随机数覆写模式下也只覆写这些被标记来源的奖励。
+- 可选事件战斗通过 `CombatRoom.ParentEventId` 识别，记录 `IsOptionalEventCombat`、实际选项与 `RegularRewardsCancelled`。常规 RNG/奖励和事件额外奖励分表保存；未进入战斗时常规序列不动，当前是事件战斗或使用其 RNG 时才在战斗结束后覆写常规奖励，额外奖励仅在事件 + 选项 + 原局进入战斗一致时覆写。`ShouldGiveRewards = false` 的事件战斗不占常规序列，旧记录按同层事件 + 战斗节点推导。
+- 常规奖励覆写必须按 `RngNode.CardSequenceIndex` / `PotionSequenceIndex` 加房间内奖励组序号取项，不能让 RNG 与奖励序列各自只按 `Next` 推进；旧计划缺少索引时才回退到 RNG 节点序号。
+- 先进入可选事件战斗再 SL 回事件时，必须用 `RollbackOptionalEventCombat` 撤销该战斗的 RNG 与常规奖励分配；改选不战斗时把节点留给下一场战斗。恢复已完成战斗的房间栈基座 / 事件正常 Resume 不得回滚，普通战斗分配不得撤销。
 - 序列消费必须用分配键（`roomKey:kind:ordinal`）并持久化；读档后不能重复推进 `Next`。
   每次覆写/推进后调用 `ReviewRuntime.Persist(run)`。
 - `ReviewLog.SaveRun` / `Override` 只在 `ReviewRuntime.IsActive` 时写日志；不要污染上一局复盘日志。

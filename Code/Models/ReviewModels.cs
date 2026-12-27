@@ -260,6 +260,26 @@ public sealed class CardSequence
         return Entries[index];
     }
 
+    /// <summary>Takes the reward entry that belongs to an assigned RNG node.</summary>
+    public RewardGroup? TakeAt(string assignmentKey, int index)
+    {
+        if (Assignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Entries.Count ? Entries[existing.Index] : null;
+        if (index < 0 || index >= Entries.Count || Assignments.Any(a => a.Index == index))
+            return null;
+        Next = Math.Max(Next, index + 1);
+        Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
+        return Entries[index];
+    }
+
+    public bool ReleaseAt(int index)
+    {
+        if (Assignments.RemoveAll(a => a.Index == index) == 0)
+            return false;
+        Next = Assignments.Count == 0 ? 0 : Assignments.Max(a => a.Index) + 1;
+        return true;
+    }
+
     public CardSequence CopyForNewRun()
     {
         var copy = new CardSequence { Key = Key };
@@ -291,6 +311,36 @@ public sealed class PotionSequence
         return null;
     }
 
+    /// <summary>
+    /// Takes the potion entry aligned with an assigned RNG node. White Beast Statue keeps its
+    /// existing behavior and may advance over empty slots, but never moves to an earlier node.
+    /// </summary>
+    public PotionSlot? TakeAt(string assignmentKey, int index, bool skipEmpty)
+    {
+        if (Assignments.FirstOrDefault(a => a.Key == assignmentKey) is { } existing)
+            return existing.Index >= 0 && existing.Index < Entries.Count ? Entries[existing.Index] : null;
+        for (var i = Math.Max(0, index); i < Entries.Count; i++)
+        {
+            var entry = Entries[i];
+            Next = Math.Max(Next, i + 1);
+            if (skipEmpty && string.IsNullOrWhiteSpace(entry.PotionId))
+                continue;
+            if (Assignments.Any(a => a.Index == i))
+                return null;
+            Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = i });
+            return entry;
+        }
+        return null;
+    }
+
+    public bool ReleaseAt(int index)
+    {
+        if (Assignments.RemoveAll(a => a.Index == index) == 0)
+            return false;
+        Next = Assignments.Count == 0 ? 0 : Assignments.Max(a => a.Index) + 1;
+        return true;
+    }
+
     public PotionSequence CopyForNewRun()
     {
         var copy = new PotionSequence { Key = Key };
@@ -306,6 +356,14 @@ public sealed class RngNode
     public string MapPointType { get; set; } = "";
     public string RoomType { get; set; } = "";
     public string? ModelId { get; set; }
+    /// <summary>True when this combat was entered through an event option.</summary>
+    public bool IsOptionalEventCombat { get; set; }
+    /// <summary>The event option that entered this combat, when known.</summary>
+    public string OptionalEventOptionKey { get; set; } = "";
+    /// <summary>First regular card-reward entry belonging to this node, or -1 when unknown.</summary>
+    public int CardSequenceIndex { get; set; } = -1;
+    /// <summary>First regular potion-reward entry belonging to this node, or -1 when unknown.</summary>
+    public int PotionSequenceIndex { get; set; } = -1;
     public RngSnapshot Snapshot { get; set; } = new();
 }
 
@@ -327,6 +385,14 @@ public sealed class RngNodeSequence
         return Entries[index];
     }
 
+    public bool ReleaseAt(int index)
+    {
+        if (Assignments.RemoveAll(a => a.Index == index) == 0)
+            return false;
+        Next = Assignments.Count == 0 ? 0 : Assignments.Max(a => a.Index) + 1;
+        return true;
+    }
+
     public RngNodeSequence CopyForNewRun()
     {
         var copy = new RngNodeSequence { Key = Key };
@@ -337,6 +403,10 @@ public sealed class RngNodeSequence
             MapPointType = e.MapPointType,
             RoomType = e.RoomType,
             ModelId = e.ModelId,
+            IsOptionalEventCombat = e.IsOptionalEventCombat,
+            OptionalEventOptionKey = e.OptionalEventOptionKey,
+            CardSequenceIndex = e.CardSequenceIndex,
+            PotionSequenceIndex = e.PotionSequenceIndex,
             Snapshot = e.Snapshot
         }));
         return copy;
@@ -406,11 +476,14 @@ public sealed class EventRewardRecord
 {
     public string EventId { get; set; } = "";
     public string OptionKey { get; set; } = "";
+    /// <summary>True when the recorded player entered the optional combat for this option.</summary>
+    public bool HasOptionalCombat { get; set; }
     public List<RewardGroup> CardGroups { get; set; } = new();
     public List<PotionSlot> PotionSlots { get; set; } = new();
     public List<string> Relics { get; set; } = new();
     public int NextCard { get; set; }
     public int NextPotion { get; set; }
+    public int NextRelic { get; set; }
 
     public RewardGroup? TakeCardGroup()
     {
@@ -426,10 +499,18 @@ public sealed class EventRewardRecord
         return PotionSlots[NextPotion++];
     }
 
+    public string? TakeRelic()
+    {
+        if (NextRelic >= Relics.Count)
+            return null;
+        return Relics[NextRelic++];
+    }
+
     public EventRewardRecord CopyForNewRun() => new()
     {
         EventId = EventId,
         OptionKey = OptionKey,
+        HasOptionalCombat = HasOptionalCombat,
         CardGroups = CardGroups.Select(g => g.Copy()).ToList(),
         PotionSlots = PotionSlots.Select(p => new PotionSlot { PotionId = p.PotionId }).ToList(),
         Relics = Relics.ToList()
@@ -527,6 +608,7 @@ public sealed class EventOptionRecord
     public bool WasChosen { get; set; }
     public List<RewardGroup> CardGroups { get; set; } = new();
     public List<PotionSlot> PotionSlots { get; set; } = new();
+    public List<string> Relics { get; set; } = new();
 }
 
 /// <summary>
@@ -548,6 +630,12 @@ public sealed class DetailedNodeRecord
     public string MapPointType { get; set; } = "";
     public string RoomType { get; set; } = "";
     public string? ModelId { get; set; }
+    /// <summary>True when this node is a combat entered through an event option.</summary>
+    public bool IsOptionalEventCombat { get; set; }
+    /// <summary>The event option that entered this combat, preserved across save/load.</summary>
+    public string OptionalEventOptionKey { get; set; } = "";
+    /// <summary>True when the encounter suppresses normal room-end rewards.</summary>
+    public bool RegularRewardsCancelled { get; set; }
     public RngSnapshot Snapshot { get; set; } = new();
     public List<CardRef> Deck { get; set; } = new();
     public List<string> Relics { get; set; } = new();

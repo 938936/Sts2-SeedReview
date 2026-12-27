@@ -43,6 +43,13 @@ internal static class SettingsPage
                         ImportDialog.Show,
                         ModSettingsButtonTone.Normal,
                         ModSettingsText.Literal("导入本 Mod 导出的对局记录（json / zip）或原版历史记录文件（.run）。导入的详细记录保存在「未指定存档」。"))
+                    .AddButton(
+                        "review_clipboard_import",
+                        ModSettingsText.Literal("剪贴板导入"),
+                        ModSettingsText.Literal("粘贴记录"),
+                        ClipboardImportDialog.Show,
+                        ModSettingsButtonTone.Normal,
+                        ModSettingsText.Literal("从剪贴板粘贴本 Mod 详细记录或原版历史记录的文本内容，校验格式后开始复盘。"))
                     .AddParagraph(
                         "review_note",
                         ModSettingsText.Literal(

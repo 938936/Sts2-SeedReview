@@ -53,6 +53,7 @@
 | 商店/事件奖励不对 | 事件选项键、遗物奖励表、商店库存记录不完整 | `review-start.json` 的 `Events` / `Relics` / `Merchants`；`EventChoices` 的选项键 |
 | 商店从某个节点开始整体不同 | 「送货员」/「星系仪」使历史商店记录混入补货或额外卡牌奖励；计划对应项被标记 `Skip` | `review-start.json` 的 `Merchants` 中该商店 `Skip` 是否为 `true`；覆写日志 `shop_card` / `shop_potion` / `shop_relic` |
 | 读档后同一奖励重复推进或跳过 | 未使用分配键，或覆写后未 `Persist` | `save-XXX.json` 的 `Assignments` / `Next` |
+| 可选事件战斗分支 / SL 后发牌不同，或奖励重复上一场 | 常规与额外奖励混表、可选战斗标记或选项缺失、无常规奖励战斗占了序列、RNG 与奖励各自按 `Next` 错位、SL 后未撤销可选战斗分配 | `RngNode.IsOptionalEventCombat`、`OptionalEventOptionKey`、`RegularRewardsCancelled`、`CardSequenceIndex` / `PotionSequenceIndex`、`Events[].HasOptionalCombat`；`card_reward` / `event_extra_*` / `event_combat_rng_rollback` 日志 |
 | 随机数覆写模式奖励与原局不同 | 白名单随机流不足，或恢复时机不对 | `RngOverrides`、`floors.jsonl` 的 `random` 快照 |
 | 序列耗尽后奖励仍等于原局更靠后的节点 | 随机流停留在录制区间内，或检查点被录制节点恢复倒回 | `save-XXX.json` 是否有 `sequence_end` / `sequence_end_capture` / `sequence_end_hold`；`random` 中 `Rewards` 的 `counter` 是否单调 |
 | 遗物直接奖励与原局不同（含小邮箱/捕梦网） | 记录缺少 `RelicTriggers`，或奖励来源没有被标记 | 详细记录的节点 `RelicTriggers`；`overrides` 中是否有 `card_reward` / `potion_reward`；`godot.log` 的 `relic reward trigger` |

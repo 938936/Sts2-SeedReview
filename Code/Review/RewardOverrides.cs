@@ -33,6 +33,9 @@ internal static class RewardOverrides
     private static readonly FieldInfo RelicField =
         AccessTools.Field(typeof(RelicReward), "_relic") ?? throw new MissingFieldException("RelicReward._relic");
 
+    private static readonly FieldInfo SpecialCardField =
+        AccessTools.Field(typeof(SpecialCardReward), "_card") ?? throw new MissingFieldException("SpecialCardReward._card");
+
     private static readonly PropertyInfo MerchantCardResultProperty =
         AccessTools.Property(typeof(MerchantCardEntry), "CreationResult")!;
 
@@ -50,6 +53,26 @@ internal static class RewardOverrides
 
     internal static IReadOnlyList<CardCreationResult> CardsOf(CardReward reward) =>
         (List<CardCreationResult>)CardListField.GetValue(reward)!;
+
+    internal static CardModel? CardOf(SpecialCardReward reward) =>
+        SpecialCardField.GetValue(reward) as CardModel;
+
+    /// <summary>
+    /// Identifies rewards supplied by the parent event rather than the combat's normal reward set.
+    /// Extra rewards passed into CombatRoom are checked by identity. Events that resume after combat
+    /// (Battleworn Dummy) are identified from the two-room map-point history instead.
+    /// </summary>
+    internal static bool IsEventExtraReward(Reward reward)
+    {
+        if (reward.Player?.RunState is not RunState run)
+            return false;
+        if (run.CurrentRoom is CombatRoom { ParentEventId: not null } combat)
+            return combat.ExtraRewards.Values.Any(rewards => rewards.Contains(reward));
+        if (run.CurrentRoom is not EventRoom)
+            return false;
+        var rooms = run.CurrentMapPointHistoryEntry?.Rooms;
+        return rooms is { Count: > 1 } && rooms[^1].RoomType is RoomType.Monster or RoomType.Elite or RoomType.Boss;
+    }
 
     internal static PotionModel? PotionOf(PotionReward reward) =>
         (PotionModel?)PotionProperty.GetValue(reward);
@@ -80,6 +103,56 @@ internal static class RewardOverrides
         _activeRelicId = null;
     }
 
+    private static RngNode? AssignedRngNode(ReviewPlan plan, RunState run, CombatRoom room)
+    {
+        var category = ReviewRuntime.CategoryForRoom(room, run.CurrentMapPoint?.PointType);
+        var sequence = plan.RngSequence(category);
+        var roomKey = ReviewRuntime.RoomKey(run, room);
+        if (sequence?.Assignments.FirstOrDefault(a => a.Key == roomKey) is not { } assignment ||
+            assignment.Index < 0 || assignment.Index >= sequence.Entries.Count)
+            return null;
+        return sequence.Entries[assignment.Index];
+    }
+
+    private static int AssignedRngIndex(ReviewPlan plan, RunState run, CombatRoom room)
+    {
+        var category = ReviewRuntime.CategoryForRoom(room, run.CurrentMapPoint?.PointType);
+        var sequence = plan.RngSequence(category);
+        var roomKey = ReviewRuntime.RoomKey(run, room);
+        return sequence?.Assignments.FirstOrDefault(a => a.Key == roomKey)?.Index ?? -1;
+    }
+
+    private static bool ShouldApplyRegularCombatRewards(ReviewPlan plan, RunState run, CombatRoom room)
+    {
+        if (!room.Encounter.ShouldGiveRewards)
+            return false;
+        if (plan.Mode == ReviewMode.VanillaRewards)
+            return true;
+        if (plan.Mode != ReviewMode.DetailedRandom)
+            return false;
+        return room.ParentEventId != null || AssignedRngNode(plan, run, room)?.IsOptionalEventCombat == true;
+    }
+
+    private static EventRewardRecord? ResolveEventExtraRecord(ReviewPlan plan, RunState run, Player player)
+    {
+        string? eventId = run.CurrentRoom switch
+        {
+            CombatRoom { ParentEventId: not null } combat => combat.ParentEventId.ToString(),
+            EventRoom eventRoom => eventRoom.ModelId.ToString(),
+            _ => null
+        };
+        if (eventId == null)
+            return null;
+        var choices = run.CurrentMapPointHistoryEntry?.GetEntry(player.NetId).EventChoices;
+        var optionKey = choices is { Count: > 0 } ? choices[^1].Title?.LocEntryKey : null;
+        if (string.IsNullOrWhiteSpace(optionKey))
+            return null;
+        // Different event options may lead to different encounters and extra rewards. Never fall
+        // back to another option's record, and never invent a combat the recorded run did not enter.
+        return plan.Events.FirstOrDefault(e => e.EventId == eventId && e.OptionKey == optionKey &&
+            e.HasOptionalCombat);
+    }
+
     internal static void ApplyCardReward(CardReward reward)
     {
         var plan = ReviewRuntime.Plan;
@@ -97,9 +170,7 @@ internal static class RewardOverrides
         var relicRecord = RelicRecordFor(plan, reward);
         var group = relicRecord != null
             ? relicRecord.TakeCardGroup()
-            : plan.Mode == ReviewMode.VanillaRewards
-                ? ResolveCardGroup(plan, run, player)
-                : null;
+            : ResolveCardGroup(plan, run, player, reward);
         if (group == null || (group.Cards.Count == 0 && group.AddedCards.Count == 0))
             return;
 
@@ -247,9 +318,7 @@ internal static class RewardOverrides
         var relicRecord = RelicRecordFor(plan, reward);
         var slot = relicRecord != null
             ? relicRecord.TakePotion()
-            : plan.Mode == ReviewMode.VanillaRewards
-                ? ResolvePotionSlot(plan, run, player, reward)
-                : null;
+            : ResolvePotionSlot(plan, run, player, reward);
         if (slot == null || string.IsNullOrWhiteSpace(slot.PotionId))
             return;
 
@@ -276,14 +345,13 @@ internal static class RewardOverrides
     internal static void ApplyPotionPresence(RewardsSet set)
     {
         var plan = ReviewRuntime.Plan;
-        if (plan == null || plan.Mode != ReviewMode.VanillaRewards)
+        if (plan == null)
             return;
 
-        if (set.Room is not CombatRoom room)
+        if (set.Room is not CombatRoom room || set.Player?.RunState is not RunState run ||
+            !ShouldApplyRegularCombatRewards(plan, run, room))
             return;
         var player = set.Player;
-        if (player?.RunState is not RunState run)
-            return;
 
         var category = ReviewRuntime.CategoryForRoom(room, run.CurrentMapPoint?.PointType);
         var sequence = plan.PotionSequence(category);
@@ -293,11 +361,21 @@ internal static class RewardOverrides
         var roomKey = ReviewRuntime.RoomKey(run, room);
         var ordinal = ReviewRuntime.NextOrdinal(sequence.Assignments, roomKey);
         var key = ReviewRuntime.AssignKey(roomKey, "potion", ordinal);
-        var slot = sequence.Take(key, ReviewRuntime.HasWhiteBeastStatue(player));
+        var mappedIndex = plan.Mode == ReviewMode.DetailedRandom
+            ? AssignedRngNode(plan, run, room)?.PotionSequenceIndex ?? -1
+            : -1;
+        if (plan.Mode == ReviewMode.DetailedRandom && mappedIndex < 0)
+            mappedIndex = AssignedRngIndex(plan, run, room);
+        if (mappedIndex >= 0)
+            mappedIndex += ordinal;
+        var slot = plan.Mode == ReviewMode.DetailedRandom
+            ? sequence.TakeAt(key, mappedIndex, ReviewRuntime.HasWhiteBeastStatue(player))
+            : sequence.Take(key, ReviewRuntime.HasWhiteBeastStatue(player));
         if (slot == null)
             return;
+        ReviewRuntime.Persist(run);
 
-        var existing = set.Rewards.OfType<PotionReward>().ToList();
+        var existing = set.Rewards.OfType<PotionReward>().Where(r => !IsEventExtraReward(r)).ToList();
         if (string.IsNullOrWhiteSpace(slot.PotionId))
         {
             if (existing.Count == 0)
@@ -335,34 +413,87 @@ internal static class RewardOverrides
     internal static void ApplyRelicReward(RelicReward reward)
     {
         var plan = ReviewRuntime.Plan;
-        if (plan == null || plan.Mode != ReviewMode.VanillaRewards)
+        if (plan == null)
             return;
 
         var player = reward.Player;
         if (player?.RunState is not RunState run)
             return;
 
-        var current = RelicField.GetValue(reward) as RelicModel;
-        var currentId = current?.Id.ToString();
-        if (currentId == null)
+        if (IsEventExtraReward(reward))
+        {
+            var expected = ResolveEventExtraRecord(plan, run, player)?.TakeRelic();
+            if (expected == null)
+                return;
+            var current = RelicField.GetValue(reward) as RelicModel;
+            var currentId = current?.Id.ToString();
+            if (currentId == expected)
+            {
+                ReviewRuntime.Persist(run);
+                return;
+            }
+            try
+            {
+                var replacement = ModelDb.GetById<RelicModel>(ModelId.Deserialize(expected)).ToMutable();
+                RelicField.SetValue(reward, replacement);
+                ReviewLog.Override(run, "event_extra_relic", currentId, expected,
+                    "可选事件战斗的额外遗物按事件与选项覆写");
+                ReviewRuntime.Persist(run);
+            }
+            catch (Exception error)
+            {
+                Log.Warn($"SeedReview: could not override event extra relic {expected}: {error.Message}");
+            }
+            return;
+        }
+
+        if (plan.Mode != ReviewMode.VanillaRewards)
+            return;
+        var currentRelic = RelicField.GetValue(reward) as RelicModel;
+        var currentRelicId = currentRelic?.Id.ToString();
+        if (currentRelicId == null)
             return;
 
-        RelicRewardRecord? record = null;
         if (run.CurrentRoom is EventRoom eventRoom)
         {
             var optionKey = eventRoom.LocalMutableEvent?.CurrentOptions
                 .LastOrDefault(o => o.WasChosen)?.Title?.LocEntryKey;
             var eventRecord = plan.FindEvent(eventRoom.ModelId.ToString(), optionKey);
-            if (eventRecord?.Relics.Contains(currentId) == true)
-            {
-                // Relic identity is already natural; only the direct reward table matters.
+            if (eventRecord?.Relics.Contains(currentRelicId) == true)
                 return;
-            }
         }
 
-        record = plan.FindRelic(currentId);
+        var record = plan.FindRelic(currentRelicId);
         if (record != null)
-            BeginRelicReward(record, currentId);
+            BeginRelicReward(record, currentRelicId);
+    }
+
+    internal static void ApplySpecialCardReward(SpecialCardReward reward)
+    {
+        var plan = ReviewRuntime.Plan;
+        if (plan == null || reward.Player?.RunState is not RunState run || !IsEventExtraReward(reward))
+            return;
+        var group = ResolveEventExtraRecord(plan, run, reward.Player)?.TakeCardGroup();
+        var cardRef = group?.Cards.FirstOrDefault();
+        if (cardRef == null)
+            return;
+        try
+        {
+            var current = CardOf(reward)?.Id.ToString();
+            if (current == cardRef.Id)
+            {
+                ReviewRuntime.Persist(run);
+                return;
+            }
+            SpecialCardField.SetValue(reward, cardRef.Create(reward.Player));
+            ReviewLog.Override(run, "event_extra_special_card", current, cardRef.Id,
+                "可选事件战斗的额外特殊卡牌按事件与选项覆写");
+            ReviewRuntime.Persist(run);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: could not override event extra special card {cardRef.Id}: {error.Message}");
+        }
     }
 
     internal static void ApplyMerchant(MerchantInventory inventory)
@@ -429,10 +560,16 @@ internal static class RewardOverrides
         ReviewRuntime.Persist(run);
     }
 
-    private static RewardGroup? ResolveCardGroup(ReviewPlan plan, RunState run, Player player)
+    private static RewardGroup? ResolveCardGroup(ReviewPlan plan, RunState run, Player player,
+        CardReward reward)
     {
+        if (IsEventExtraReward(reward))
+            return ResolveEventExtraRecord(plan, run, player)?.TakeCardGroup();
+
         if (run.CurrentRoom is EventRoom eventRoom)
         {
+            if (plan.Mode != ReviewMode.VanillaRewards)
+                return null;
             // The Crystal Sphere divination minigame is intentionally never rewritten.
             if (eventRoom.ModelId.Entry == "CRYSTAL_SPHERE")
                 return null;
@@ -446,7 +583,8 @@ internal static class RewardOverrides
         if (_activeRelicRecord?.TakeCardGroup() is { } relicGroup)
             return relicGroup;
 
-        if (run.CurrentRoom is not CombatRoom room)
+        if (run.CurrentRoom is not CombatRoom room ||
+            (plan.Mode == ReviewMode.DetailedRandom && !ShouldApplyRegularCombatRewards(plan, run, room)))
             return null;
 
         var category = ReviewRuntime.CategoryForRoom(room, run.CurrentMapPoint?.PointType);
@@ -456,14 +594,23 @@ internal static class RewardOverrides
 
         var roomKey = ReviewRuntime.RoomKey(run, room);
         var ordinal = ReviewRuntime.NextOrdinal(sequence.Assignments, roomKey);
-        return sequence.Take(ReviewRuntime.AssignKey(roomKey, "card", ordinal));
+        var key = ReviewRuntime.AssignKey(roomKey, "card", ordinal);
+        if (plan.Mode != ReviewMode.DetailedRandom)
+            return sequence.Take(key);
+        var mappedIndex = AssignedRngNode(plan, run, room)?.CardSequenceIndex ?? -1;
+        if (mappedIndex < 0)
+            mappedIndex = AssignedRngIndex(plan, run, room);
+        return sequence.TakeAt(key, mappedIndex < 0 ? mappedIndex : mappedIndex + ordinal);
     }
 
     private static PotionSlot? ResolvePotionSlot(ReviewPlan plan, RunState run, Player player, PotionReward reward)
     {
+        if (IsEventExtraReward(reward))
+            return ResolveEventExtraRecord(plan, run, player)?.TakePotion();
+
         if (run.CurrentRoom is EventRoom eventRoom)
         {
-            if (eventRoom.ModelId.Entry == "CRYSTAL_SPHERE")
+            if (plan.Mode != ReviewMode.VanillaRewards || eventRoom.ModelId.Entry == "CRYSTAL_SPHERE")
                 return null;
             var optionKey = eventRoom.LocalMutableEvent?.CurrentOptions
                 .LastOrDefault(o => o.WasChosen)?.Title?.LocEntryKey;
@@ -475,7 +622,8 @@ internal static class RewardOverrides
         if (_activeRelicRecord?.TakePotion() is { } relicPotion)
             return relicPotion;
 
-        if (run.CurrentRoom is not CombatRoom room)
+        if (run.CurrentRoom is not CombatRoom room ||
+            (plan.Mode == ReviewMode.DetailedRandom && !ShouldApplyRegularCombatRewards(plan, run, room)))
             return null;
 
         var category = ReviewRuntime.CategoryForRoom(room, run.CurrentMapPoint?.PointType);
@@ -487,7 +635,12 @@ internal static class RewardOverrides
         var key = PotionKeys.TryGetValue(reward, out var assigned)
             ? assigned
             : ReviewRuntime.AssignKey(roomKey, "potion", 0);
-        return sequence.Take(key, ReviewRuntime.HasWhiteBeastStatue(player));
+        if (plan.Mode != ReviewMode.DetailedRandom)
+            return sequence.Take(key, ReviewRuntime.HasWhiteBeastStatue(player));
+        var mappedIndex = AssignedRngNode(plan, run, room)?.PotionSequenceIndex ?? -1;
+        if (mappedIndex < 0)
+            mappedIndex = AssignedRngIndex(plan, run, room);
+        return sequence.TakeAt(key, mappedIndex, ReviewRuntime.HasWhiteBeastStatue(player));
     }
 
     private static void ApplyMerchantStock(MerchantInventory inventory, MerchantRewardRecord merchant,
