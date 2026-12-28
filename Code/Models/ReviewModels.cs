@@ -272,14 +272,6 @@ public sealed class CardSequence
         return Entries[index];
     }
 
-    public bool ReleaseAt(int index)
-    {
-        if (Assignments.RemoveAll(a => a.Index == index) == 0)
-            return false;
-        Next = Assignments.Count == 0 ? 0 : Assignments.Max(a => a.Index) + 1;
-        return true;
-    }
-
     public CardSequence CopyForNewRun()
     {
         var copy = new CardSequence { Key = Key };
@@ -333,14 +325,6 @@ public sealed class PotionSequence
         return null;
     }
 
-    public bool ReleaseAt(int index)
-    {
-        if (Assignments.RemoveAll(a => a.Index == index) == 0)
-            return false;
-        Next = Assignments.Count == 0 ? 0 : Assignments.Max(a => a.Index) + 1;
-        return true;
-    }
-
     public PotionSequence CopyForNewRun()
     {
         var copy = new PotionSequence { Key = Key };
@@ -383,14 +367,6 @@ public sealed class RngNodeSequence
         var index = Next++;
         Assignments.Add(new SequenceAssignment { Key = assignmentKey, Index = index });
         return Entries[index];
-    }
-
-    public bool ReleaseAt(int index)
-    {
-        if (Assignments.RemoveAll(a => a.Index == index) == 0)
-            return false;
-        Next = Assignments.Count == 0 ? 0 : Assignments.Max(a => a.Index) + 1;
-        return true;
     }
 
     public RngNodeSequence CopyForNewRun()

@@ -71,6 +71,9 @@ internal static class ModData
     internal static bool Delete(string name)
         => Storage?.Delete(name) ?? false;
 
+    internal static bool DeleteFolder(string name)
+        => Storage?.DeleteFolder(name) ?? false;
+
     /// <summary>Every file in the mod's data folder, sorted, as names relative to it.</summary>
     internal static IReadOnlyList<string> List()
         => Storage?.List() ?? Array.Empty<string>();

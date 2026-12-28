@@ -17,7 +17,7 @@
    - 从哪个入口启动（RitsuLib 设置页 / 原版历史页面 / 开发控制台 / 导入）。
    - 哪一局、哪一层、哪个房间、哪个遗物或事件。
    - “预期是什么”和“实际是什么”分别是什么。
-2. **复盘日志目录**（用户导出的 `复盘记录/...`，或 `mod_data/seedreview-*\data\logs\<StartTime>_<Unix>/...`）
+2. **复盘日志目录**（用户导出的 `复盘记录/...`，或 `mod_data/seedreview-*\data\logs\<yyyyMMdd-HHmmss>_<Seed>_<Unix>/...`；旧版目录为 `<StartTime>_<Unix>`）
    - `review-start.json`：复盘计划 + 原历史记录 + 导入源 JSON。
    - `floors.jsonl`：每个房间的楼层、房间类型、随机数快照、牌组和遗物。
    - `save-XXX.json`：每次存档的随机数、牌组、遗物、序列进度和覆写记录。
@@ -35,6 +35,7 @@
 ```text
 <复盘日志目录>/
 ├── review-start.json   # 计划、原历史、导入 JSON
+├── review-record.json  # 本次复盘详细记录 ID（新版且开启自动记录时）
 ├── floors.jsonl        # 每层一行
 └── save-XXX.json       # 每次存档一份
 ```
@@ -52,8 +53,8 @@
 | 卡牌奖励内容整体偏移 | 序列分组错误（3/4 张分组、多次卡牌奖励同房间） | `review-start.json` 的计划序列；`floors.jsonl` 的楼层顺序 |
 | 商店/事件奖励不对 | 事件选项键、遗物奖励表、商店库存记录不完整 | `review-start.json` 的 `Events` / `Relics` / `Merchants`；`EventChoices` 的选项键 |
 | 商店从某个节点开始整体不同 | 「送货员」/「星系仪」使历史商店记录混入补货或额外卡牌奖励；计划对应项被标记 `Skip` | `review-start.json` 的 `Merchants` 中该商店 `Skip` 是否为 `true`；覆写日志 `shop_card` / `shop_potion` / `shop_relic` |
-| 读档后同一奖励重复推进或跳过 | 未使用分配键，或覆写后未 `Persist` | `save-XXX.json` 的 `Assignments` / `Next` |
-| 可选事件战斗分支 / SL 后发牌不同，或奖励重复上一场 | 常规与额外奖励混表、可选战斗标记或选项缺失、无常规奖励战斗占了序列、RNG 与奖励各自按 `Next` 错位、SL 后未撤销可选战斗分配 | `RngNode.IsOptionalEventCombat`、`OptionalEventOptionKey`、`RegularRewardsCancelled`、`CardSequenceIndex` / `PotionSequenceIndex`、`Events[].HasOptionalCombat`；`card_reward` / `event_extra_*` / `event_combat_rng_rollback` 日志 |
+| 读档后同一奖励重复推进或跳过 | 未使用分配键，或读档重存编号时把旧 `RunState` 的实时进度写回新对局 | `save-XXX.json` 的 `Assignments` / `Next`；`RunManager.ToSave` 与 `IncrementNumReloads` 时序 |
+| 可选事件战斗分支 / SL 后发牌不同，或奖励重复上一场 | 常规与额外奖励混表、可选战斗标记或选项缺失、无常规奖励战斗占了序列、RNG 与奖励各自按 `Next` 错位、读档时旧内存进度覆盖存档快照 | `RngNode.IsOptionalEventCombat`、`OptionalEventOptionKey`、`RegularRewardsCancelled`、`CardSequenceIndex` / `PotionSequenceIndex`、`Events[].HasOptionalCombat`；`card_reward` / `event_extra_*` 日志与磁盘 `Assignments` |
 | 随机数覆写模式奖励与原局不同 | 白名单随机流不足，或恢复时机不对 | `RngOverrides`、`floors.jsonl` 的 `random` 快照 |
 | 序列耗尽后奖励仍等于原局更靠后的节点 | 随机流停留在录制区间内，或检查点被录制节点恢复倒回 | `save-XXX.json` 是否有 `sequence_end` / `sequence_end_capture` / `sequence_end_hold`；`random` 中 `Rewards` 的 `counter` 是否单调 |
 | 遗物直接奖励与原局不同（含小邮箱/捕梦网） | 记录缺少 `RelicTriggers`，或奖励来源没有被标记 | 详细记录的节点 `RelicTriggers`；`overrides` 中是否有 `card_reward` / `potion_reward`；`godot.log` 的 `relic reward trigger` |
@@ -158,7 +159,8 @@ dotnet build SeedReview.csproj -c Release
 ### 4.4 存读档
 
 - 所有序列消费必须使用 `roomKey:kind:ordinal` 分配键。
-- 每次覆写/推进后 `ReviewRuntime.Persist(run)`。
+- 覆写只更新内存；`RunManager.ToSave` Prefix 统一调用 `ReviewRuntime.CaptureForSave`，与原版存档快照同边界。
+- 原版读档先执行 `IncrementNumReloads`，再执行 `InitializeSavedRun`；前一阶段不得把上一 `RunState` 的 `Active` / `RunRecorder.Current` 写回新对局。
 - 读档后先恢复 `ReviewRunState`，再处理奖励；不要重新从头消费序列。
 
 ---

@@ -176,7 +176,6 @@ internal static class UnknownMapPointRollPatch
             RngOverrides.ApplyRoomType(run, player, snapshot);
             ReviewLog.Override(run, "sequence_end_room_type", null, "unknown",
                 "没有可用的合法问号类型，使用序列结束随机数");
-            ReviewRuntime.Persist(run);
         }
         catch (Exception error)
         {
@@ -203,7 +202,6 @@ internal static class UnknownMapPointRollPatch
                         ["recorded_floor"] = pending.Floor.ToString(),
                         ["room_type"] = pending.RoomType
                     });
-                ReviewRuntime.Persist(run);
             }
         }
 
@@ -504,6 +502,19 @@ internal static class EventOptionChosenPatch
     }
 }
 
+/// <summary>
+/// Captures review progress at the same boundary as the vanilla run save. RitsuLib exports its
+/// run data in a ToSave Postfix, so this Prefix must run before that snapshot is built.
+/// </summary>
+[HarmonyPatch(typeof(RunManager), nameof(RunManager.ToSave))]
+internal static class RunToSavePatch
+{
+    private static void Prefix()
+    {
+        ReviewRuntime.CaptureForSave(RunManager.Instance?.DebugOnlyGetState());
+    }
+}
+
 [HarmonyPatch(typeof(RunSaveManager), nameof(RunSaveManager.SaveRun), new[] { typeof(SerializableRun), typeof(bool) })]
 internal static class RunSavePatch
 {
@@ -512,7 +523,6 @@ internal static class RunSavePatch
         var run = RunManager.Instance?.DebugOnlyGetState();
         if (run == null)
             return;
-        ReviewRuntime.Persist(run);
         ReviewLog.SaveRun(run, save);
         RunRecorder.OnSave(run, save);
     }

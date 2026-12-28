@@ -2,6 +2,7 @@ using System.Text.Json;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Runs;
 using SeedReview.Models;
+using SeedReview.Review;
 using SeedReview.Storage;
 
 namespace SeedReview.Records;
@@ -64,6 +65,7 @@ internal static class RecordStore
             var path = FileFor(record);
             if (path != null)
                 ModData.Delete(path);
+            ReviewLog.DeleteForRecord(record);
         }
         catch (Exception error)
         {
@@ -75,8 +77,10 @@ internal static class RecordStore
     {
         try
         {
+            var records = LoadAll();
             foreach (var file in ModData.List(ModData.RecordsFolder))
                 ModData.Delete(file);
+            ReviewLog.DeleteForRecords(records);
         }
         catch (Exception error)
         {

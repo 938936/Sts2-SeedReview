@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
 using SeedReview.Models;
+using SeedReview.Records;
 using SeedReview.Storage;
 
 namespace SeedReview.Review;
@@ -23,6 +24,33 @@ internal sealed class OverrideLogEntry
     public Dictionary<string, string>? Details { get; set; }
 }
 
+/// <summary>One saved replay log and the detailed record it belongs to, when one still exists.</summary>
+internal sealed class ReviewLogEntry
+{
+    internal string Folder { get; set; } = "";
+    internal string? RecordId { get; set; }
+    internal ReviewPlan? Plan { get; set; }
+    internal DetailedRunRecord? Record { get; set; }
+    internal long CreatedAt { get; set; }
+    internal int FileCount { get; set; }
+
+    /// <summary>Metadata used by the picker even when automatic recording was disabled.</summary>
+    internal DetailedRunRecord DisplayRecord() => Record ?? new DetailedRunRecord
+    {
+        Id = RecordId ?? "",
+        Seed = Plan?.Seed ?? "",
+        Character = Plan?.Character ?? "",
+        Ascension = Plan?.Ascension ?? 0,
+        GameMode = Plan?.GameMode ?? 0,
+        IsCustom = Plan?.IsCustom ?? false,
+        StartTime = CreatedAt,
+        CreatedAt = CreatedAt,
+        Completed = true,
+        IsReview = true,
+        ReviewMode = Plan?.Mode ?? ReviewMode.VanillaRewards
+    };
+}
+
 /// <summary>
 /// Writes the replay log for the current run. Everything goes through <see cref="ModData"/>, so the
 /// files live in the mod's own storage folder instead of an OS path (see the Workshop mod rules).
@@ -34,6 +62,7 @@ internal static class ReviewLog
 
     /// <summary>Log folder of the current replay, relative to the mod storage data folder.</summary>
     private static string? _runFolder;
+    private static string? _attachedRecordId;
     private static int _saveIndex;
     private static readonly List<OverrideLogEntry> Overrides = new();
 
@@ -41,10 +70,12 @@ internal static class ReviewLog
     {
         lock (Gate)
         {
-            // The folder name keeps the readable start time plus a Unix stamp for uniqueness. The seed
-            // is left out on purpose: ModStorage names are limited to 72 characters and long custom
-            // seeds would push every file inside the folder over that limit.
-            _runFolder = $"{ModData.LogsFolder}/{plan.StartTime}_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+            // Include the replay's readable start time and seed. Long custom seeds are truncated so
+            // even the longest file name remains below ModStorage's 72-character path limit.
+            var createdAt = plan.CreatedAt > 0 ? plan.CreatedAt : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var localStart = DateTimeOffset.FromUnixTimeSeconds(createdAt).ToLocalTime();
+            _runFolder = $"{ModData.LogsFolder}/{localStart:yyyyMMdd-HHmmss}_{SafeSeed(plan.Seed)}_{createdAt}";
+            _attachedRecordId = null;
             _saveIndex = 0;
             Overrides.Clear();
 
@@ -56,6 +87,22 @@ internal static class ReviewLog
                 source_json = sourceJson
             };
             Write("review-start.json", payload);
+        }
+    }
+
+    /// <summary>Links a replay log to the new detailed record created for that replay.</summary>
+    internal static void AttachRecord(DetailedRunRecord record)
+    {
+        if (_runFolder == null || !ReviewRuntime.IsActive || !record.IsReview)
+            return;
+        lock (Gate)
+        {
+            if (_runFolder == null || _attachedRecordId == record.Id)
+                return;
+            var path = $"{_runFolder}/review-record.json";
+            var json = JsonSerializer.Serialize(new { record_id = record.Id }, IndentedOptions);
+            if (ModData.WriteText(path, json))
+                _attachedRecordId = record.Id;
         }
     }
 
@@ -86,7 +133,7 @@ internal static class ReviewLog
 
     internal static void SaveRun(RunState run, SerializableRun? save)
     {
-        if (_runFolder == null || !ReviewRuntime.IsActive)
+        if (_runFolder == null || !ReviewRuntime.IsActive || !ReviewRuntime.Owns(run))
             return;
         lock (Gate)
         {
@@ -178,13 +225,12 @@ internal static class ReviewLog
         }
     }
 
-    /// <summary>
-    /// Packs the newest replay log into <paramref name="targetDirectory" />. The directory is the one
-    /// the player just picked in the file dialog, so writing there is their explicit choice.
-    /// </summary>
-    internal static bool ExportLatestLogs(string targetDirectory)
+    /// <summary>Packs the selected historical replay log into a player-chosen directory.</summary>
+    internal static bool ExportLogs(ReviewLogEntry entry, string targetDirectory)
+        => ExportArchive(PackLogs(entry.Folder), targetDirectory);
+
+    private static bool ExportArchive(byte[]? archive, string targetDirectory)
     {
-        var archive = LatestLogsArchive();
         if (archive == null)
             return false;
         try
@@ -201,17 +247,95 @@ internal static class ReviewLog
         }
     }
 
-    /// <summary>
-    /// Packs the newest replay log into the mod's own storage and returns the archive name, for the
-    /// <c>seedreview export</c> console command.
-    /// </summary>
-    internal static string? ExportLatestLogsToStorage()
+    /// <summary>Lists every non-empty replay log, newest first, and links surviving detailed records.</summary>
+    internal static List<ReviewLogEntry> ListLogs()
     {
-        var archive = LatestLogsArchive();
-        if (archive == null)
-            return null;
-        var name = $"{ModData.ExportsFolder}/SeedReview-logs-{Stamp()}.zip";
-        return ModData.WriteBytes(name, archive) ? name : null;
+        var entries = ReadEntries();
+        var remainingRecords = RecordStore.LoadAll();
+
+        // New logs carry an immutable record id. Resolve these first so a legacy log cannot claim
+        // the same record by having a similar seed and timestamp.
+        foreach (var entry in entries.Where(entry => !string.IsNullOrWhiteSpace(entry.RecordId)))
+        {
+            var record = remainingRecords.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, entry.RecordId, StringComparison.OrdinalIgnoreCase));
+            if (record == null)
+                continue;
+            entry.Record = record;
+            remainingRecords.Remove(record);
+        }
+
+        // Logs written before review-record.json existed used the plan's CreatedAt as the replay
+        // start time. Detailed records used the same value, with StartTime sometimes one second later.
+        foreach (var entry in entries.Where(entry =>
+                     entry.Record == null && string.IsNullOrWhiteSpace(entry.RecordId)))
+        {
+            var record = remainingRecords
+                .Where(candidate => LegacyMatches(entry, candidate))
+                .OrderBy(candidate => LegacyTimeDistance(entry, candidate))
+                .FirstOrDefault();
+            if (record == null)
+                continue;
+            entry.Record = record;
+            remainingRecords.Remove(record);
+        }
+        return entries;
+    }
+
+    /// <summary>Deletes one selected log folder. Deleting the active log also stops further writes.</summary>
+    internal static bool DeleteLogs(string folder)
+    {
+        if (!folder.StartsWith($"{ModData.LogsFolder}/", StringComparison.Ordinal) ||
+            folder.Split('/', StringSplitOptions.RemoveEmptyEntries).Length != 2)
+            return false;
+        try
+        {
+            var deleted = ModData.DeleteFolder(folder);
+            if (deleted)
+            {
+                lock (Gate)
+                {
+                    if (_runFolder == folder)
+                    {
+                        _runFolder = null;
+                        _attachedRecordId = null;
+                    }
+                }
+            }
+            return deleted;
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to delete review logs: {error}");
+            return false;
+        }
+    }
+
+    /// <summary>Deletes the log belonging to a detailed replay record, including legacy logs.</summary>
+    internal static void DeleteForRecord(DetailedRunRecord record)
+        => DeleteForRecords(new[] { record });
+
+    /// <summary>Batch variant used by DeleteAll so every log's metadata is read only once.</summary>
+    internal static void DeleteForRecords(IReadOnlyCollection<DetailedRunRecord> records)
+    {
+        if (records.Count == 0)
+            return;
+        try
+        {
+            foreach (var entry in ReadEntries())
+            {
+                var matched = records.Any(record =>
+                    (!string.IsNullOrWhiteSpace(entry.RecordId) &&
+                     string.Equals(entry.RecordId, record.Id, StringComparison.OrdinalIgnoreCase)) ||
+                    (string.IsNullOrWhiteSpace(entry.RecordId) && LegacyMatches(entry, record)));
+                if (matched)
+                    DeleteLogs(entry.Folder);
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Error($"SeedReview: failed to delete logs for detailed records: {error}");
+        }
     }
 
     /// <summary>
@@ -249,12 +373,6 @@ internal static class ReviewLog
         }
     }
 
-    private static byte[]? LatestLogsArchive()
-    {
-        var archive = PackLogs(_runFolder);
-        return archive ?? PackLogs(LatestFolder());
-    }
-
     /// <summary>Packs one log folder (relative name) into a ZIP in memory, or null when it is empty.</summary>
     private static byte[]? PackLogs(string? folder)
     {
@@ -289,24 +407,109 @@ internal static class ReviewLog
         }
     }
 
-    /// <summary>
-    /// The newest replay log folder. Log folders are named after the run's start time, so the ordinal
-    /// maximum is also the newest one.
-    /// </summary>
-    private static string? LatestFolder()
+    private static List<ReviewLogEntry> ReadEntries()
     {
-        string? latest = null;
+        var fileCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var file in ModData.List(ModData.LogsFolder))
         {
             var parts = file.Split('/');
             if (parts.Length < 3)
                 continue;
             var folder = $"{ModData.LogsFolder}/{parts[1]}";
-            if (latest == null || string.CompareOrdinal(folder, latest) > 0)
-                latest = folder;
+            fileCounts[folder] = fileCounts.GetValueOrDefault(folder) + 1;
         }
-        return latest;
+
+        var entries = new List<ReviewLogEntry>(fileCounts.Count);
+        foreach (var (folder, fileCount) in fileCounts)
+        {
+            var plan = ReadPlan(folder);
+            var createdAt = plan?.CreatedAt ?? 0;
+            if (createdAt <= 0)
+                createdAt = CreatedAtFromFolder(folder);
+            entries.Add(new ReviewLogEntry
+            {
+                Folder = folder,
+                RecordId = ReadRecordId(folder),
+                Plan = plan,
+                CreatedAt = createdAt,
+                FileCount = fileCount
+            });
+        }
+        return entries
+            .OrderByDescending(entry => entry.CreatedAt)
+            .ThenByDescending(entry => entry.Folder, StringComparer.Ordinal)
+            .ToList();
     }
+
+    private static ReviewPlan? ReadPlan(string folder)
+    {
+        try
+        {
+            var json = ModData.ReadText($"{folder}/review-start.json");
+            if (json == null)
+                return null;
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty("plan", out var planElement))
+                return null;
+            var plan = JsonSerializer.Deserialize<ReviewPlan>(planElement.GetRawText());
+            // CreatedAt has an initializer for new plans. Do not mistake that initializer for data
+            // when reading an old log whose JSON did not contain the property.
+            if (plan != null && !planElement.TryGetProperty(nameof(ReviewPlan.CreatedAt), out _))
+                plan.CreatedAt = 0;
+            return plan;
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: ignoring unreadable log metadata in {folder}: {error.Message}");
+            return null;
+        }
+    }
+
+    private static string? ReadRecordId(string folder)
+    {
+        try
+        {
+            var json = ModData.ReadText($"{folder}/review-record.json");
+            if (json == null)
+                return null;
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty("record_id", out var id)
+                ? id.GetString()
+                : null;
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"SeedReview: ignoring unreadable record link in {folder}: {error.Message}");
+            return null;
+        }
+    }
+
+    private static long CreatedAtFromFolder(string folder)
+    {
+        var name = FileNameOf(folder);
+        var separator = name.LastIndexOf('_');
+        return separator >= 0 && long.TryParse(name[(separator + 1)..], out var createdAt)
+            ? createdAt
+            : 0;
+    }
+
+    private static bool LegacyMatches(ReviewLogEntry entry, DetailedRunRecord record)
+    {
+        // The log itself proves this was a replay. Do not require record.IsReview here: detailed
+        // records written before that field existed can still be linked by their exact run identity.
+        if (entry.CreatedAt <= 0 || entry.Plan == null)
+            return false;
+        if (!string.Equals(entry.Plan.Seed, record.Seed, StringComparison.Ordinal))
+            return false;
+        if (!string.IsNullOrWhiteSpace(entry.Plan.Character) &&
+            !string.Equals(entry.Plan.Character, record.Character, StringComparison.Ordinal))
+            return false;
+        return record.CreatedAt == entry.CreatedAt ||
+               Math.Abs(record.StartTime - entry.CreatedAt) <= 2;
+    }
+
+    private static long LegacyTimeDistance(ReviewLogEntry entry, DetailedRunRecord record)
+        => record.CreatedAt == entry.CreatedAt ? 0 : Math.Abs(record.StartTime - entry.CreatedAt);
 
     private static string FileNameOf(string path)
     {
@@ -315,6 +518,16 @@ internal static class ReviewLog
     }
 
     private static string Stamp() => DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss");
+
+    private static string SafeSeed(string seed)
+    {
+        const int maxLength = 20;
+        var chars = seed.Trim()
+            .Select(character => char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '_')
+            .Take(maxLength)
+            .ToArray();
+        return chars.Length == 0 ? "unknown" : new string(chars);
+    }
 
     private static void Write(string fileName, object payload)
     {

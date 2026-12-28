@@ -5,7 +5,62 @@
 
 ---
 
+## 2026-12-28 历史复盘日志可选择导出并与详细记录联动清理
+
+### 现象
+
+- 设置页只能导出最近一份复盘日志，无法选择历史对局，也不能单独删除日志。
+- 删除复盘对局的详细记录后，对应日志仍永久保留；日志目录只有时间/哈希样式标识，不便辨认种子和开始时间。
+
+### 修复
+
+- 新增 `LogPicker`：沿用详细记录窗口的「全部 / 存档 1·2·3 / 未指定存档」分类和 30 条分页，仅枚举实际存在的日志，每条提供「导出 / 删除」。
+- `ReviewLog.Start` 将目录改为 `yyyyMMdd-HHmmss_<清理并截断的种子>_<CreatedAt>`；`RunRecorder` 创建复盘记录后写入 `review-record.json`，用不可变记录 ID 关联日志。
+- 旧日志没有记录 ID 时，按计划种子、角色和 `CreatedAt` 匹配仍存在的详细记录；没有对应记录的日志仍可导出，归入「未指定存档」。
+- `RecordStore.Delete` / `DeleteAll` 同步调用日志清理；直接删除当前仍在写入的日志时同时停止后续写入，避免目录被重新创建。
+- 设置页文件目录选择框沿用记录导出的窗口隐藏/恢复逻辑；控制台 `seedreview export` 同样打开历史日志窗口，不再绕过选择直接导出最近日志。
+
+### 验证
+
+- `dotnet build SeedReview.csproj -c Release` 通过（0 警告 0 错误），DLL 与说明文档已复制到游戏 Mod 目录。
+- 用现有存储离线校验旧日志匹配：14 份日志中 11 份匹配到仍存在的详细记录并归入存档 1；其余 3 份没有对应记录，归入「未指定存档」，不会从列表消失。
+
+---
+
+## 2026-12-28 可选事件战斗奖励界面反复 SL 时奖励逐组变化
+
+### 现象
+
+- `DetailedRandom` 复盘中进入可选事件战斗，战斗结束后在奖励界面反复 SL，每次候选都会变成下一组。
+- 问题包 `1798370892_1798423229`：同一第 3 层事件战斗依次被覆写为「切断 / 守墓人 / 玷污」→「玷污 / 重压 / 榨取」→「CAPTURE_SPIRIT / SNAP / DEFY」；自然奖励 RNG 每次都回到 `counter = 11`，说明变化来自复盘奖励进度而非原版随机流。
+
+### 根因
+
+- 原版读档的顺序是 `RunState.FromSerializable` 导入 RitsuLib 数据 → `IncrementNumReloads` 重存同一个 `SerializableRun` → `InitializeSavedRun`。
+- 旧的 `RunSaveManager.SaveRun` Postfix 在 `IncrementNumReloads` 阶段调用 `ReviewRuntime.Persist(run)`，此时 `ReviewRuntime.Active` 仍属于上一个内存中的 `RunState`，于是把 SL 前已经生成的奖励分配覆盖到刚导入的新 `RunState`。
+- 后续 `InitializeSavedRun` 读到的已经不是磁盘快照，而是上一份实时内存进度；同一房间的 `card:ordinal` 因而每次加一。此前的 `RollbackOptionalEventCombat` 只是在补偿这个错误的持久化时序，不能修正奖励界面反复 SL。
+
+### 修复
+
+- `ReviewRuntime` 记录当前 `RunState` 所有者；只有所属对局才能把内存进度附着到 RitsuLib，避免加载期间跨对局覆盖。
+- 删除奖励/RNG 覆写后的实时 `Persist`：这些分配只推进当前内存状态。
+- 新增 `RunManager.ToSave` Prefix，在原版真正构建存档快照时调用 `ReviewRuntime.CaptureForSave`；RitsuLib 随后在自身 `ToSave` Postfix 序列化该快照。最后一次原版存档之后的进度不会混入旧存档。
+- `RunSaveManager.SaveRun` Postfix 不再写复盘状态；读档重存编号时，存档日志与详细记录也只接受当前 `RunState` 所有者的数据，防止旧的 `RunRecorder.Current` 污染待恢复记录。
+- 删除 `RollbackOptionalEventCombat`、三个 `ReleaseAt` 及对应回滚路径。改选分支和反复 SL 都直接以原版存档中的分配为准，不再实时保存后逆向撤销。
+
+### 验证
+
+- `dotnet build SeedReview.csproj -c Release` 通过（0 警告 0 错误）。
+- 在同一问题对局中进入「茂密的植被」可选战斗，首次候选「玷污 / 守墓人 / 死亡使者」，连续两次「保存并退出 → 继续对局」后均完全一致。
+- 在实际 `Unknown` 地图点再次进入该可选战斗，首次候选「玷污 / 重压 / 榨取」，连续两次 SL 后仍完全一致；不再出现逐组后移。
+- 检查第二次 SL 后的 `current_run.save`：磁盘仍保存战斗结束、奖励生成前的分配，没有把奖励界面里的新分配写回旧存档。
+- `godot.log` 中每次均出现 `review state restored`，无 SeedReview 异常。
+
+---
+
 ## 2026-12-28 事件战斗后 SL 改选不战斗时回滚可选战斗分配
+
+> 历史记录：本节所述回滚方案已被上面的“原版存档边界”方案取代；不再保留 `RollbackOptionalEventCombat` / `ReleaseAt`。
 
 ### 现象
 

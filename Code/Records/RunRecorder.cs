@@ -19,6 +19,7 @@ internal static class RunRecorder
     internal static DetailedNodeRecord? CurrentNode { get; private set; }
     private static string? _currentOptionKey;
     private static string? _currentEventId;
+    private static RunState? _owner;
     private static readonly HashSet<RelicModel> EventExtraRelics = new();
 
     /// <summary>
@@ -67,6 +68,8 @@ internal static class RunRecorder
         CurrentNode = null;
         _currentOptionKey = null;
         _currentEventId = null;
+        _owner = run;
+        ReviewLog.AttachRecord(Current);
         Log.Info($"SeedReview: detailed recording started seed={Current.Seed} character={Current.Character}.");
     }
 
@@ -95,6 +98,8 @@ internal static class RunRecorder
             Current.ReviewMode = ReviewRuntime.Plan?.Mode;
         }
         CurrentNode = Current.Nodes.LastOrDefault();
+        _owner = run;
+        ReviewLog.AttachRecord(Current);
         Log.Info($"SeedReview: detailed recording resumed seed={Current.Seed} nodes={Current.Nodes.Count}.");
     }
 
@@ -344,7 +349,10 @@ internal static class RunRecorder
 
     internal static void OnSave(RunState run, SerializableRun save)
     {
-        if (!Recording)
+        // Loading a save rewrites NumReloads before InitializeSavedRun / Resume. At that point
+        // Current still belongs to the previous in-memory RunState; writing it would leak unsaved
+        // rewards into the record that is about to be resumed.
+        if (!Recording || !ReferenceEquals(_owner, run))
             return;
         Current!.StartTime = save.StartTime;
         Current.Seed = save.SerializableRng?.Seed ?? Current.Seed;
@@ -418,6 +426,7 @@ internal static class RunRecorder
         CurrentNode = null;
         _currentOptionKey = null;
         _currentEventId = null;
+        _owner = null;
         EventExtraRelics.Clear();
     }
 

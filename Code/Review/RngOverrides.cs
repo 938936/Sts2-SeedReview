@@ -33,11 +33,9 @@ internal static class RngOverrides
                 ApplySequenceEnd(run, player, eventId, "事件未在原记录中");
                 return;
             }
-            RollbackOptionalEventCombat(run, node);
             RememberSequenceEndBeforeReplay(run, player, eventId);
             Apply(run, player, node.Snapshot);
             ReviewLog.Override(run, "event_rng", null, eventId, "事件随机数覆写");
-            ReviewRuntime.Persist(run);
             return;
         }
 
@@ -70,88 +68,6 @@ internal static class RngOverrides
         RememberSequenceEndBeforeReplay(run, player, $"{category}@{rngNode.Floor}");
         Apply(run, player, rngNode.Snapshot);
         ReviewLog.Override(run, "room_rng", null, $"{category}@{rngNode.Floor}", "节点随机数覆写");
-        ReviewRuntime.Persist(run);
-    }
-
-    /// <summary>
-    /// A post-combat save can restore the player to the parent event before the fight was chosen.
-    /// Re-entering that event must release the earlier optional-combat assignments; choosing the
-    /// non-combat option then leaves the regular sequence at the same node, while choosing combat
-    /// again assigns it afresh. Restoring a pre-finished combat does not pass through this path.
-    /// </summary>
-    private static void RollbackOptionalEventCombat(RunState run, RngNode recordedEvent)
-    {
-        var plan = ReviewRuntime.Plan;
-        if (plan == null)
-            return;
-        var changed = false;
-        foreach (var sequence in plan.RngSequences)
-        {
-            for (var i = 0; i < sequence.Entries.Count; i++)
-            {
-                var candidate = sequence.Entries[i];
-                if (!candidate.IsOptionalEventCombat || candidate.Act != recordedEvent.Act ||
-                    candidate.Floor != recordedEvent.Floor ||
-                    !sequence.Assignments.Any(a => a.Index == i))
-                    continue;
-                if (!sequence.ReleaseAt(i))
-                    continue;
-
-                changed = true;
-                var releasedCards = ReleaseCardRange(plan.CardSequence(sequence.Key),
-                    sequence.Entries, i, candidate.CardSequenceIndex);
-                var releasedPotions = ReleasePotionRange(plan.PotionSequence(sequence.Key),
-                    sequence.Entries, i, candidate.PotionSequenceIndex);
-                ReviewLog.Override(run, "event_combat_rng_rollback", candidate.ModelId, null,
-                    "读档后重新进入事件，撤销此前的可选战斗分配", new Dictionary<string, string>
-                    {
-                        ["sequence"] = sequence.Key,
-                        ["recorded_act"] = candidate.Act.ToString(),
-                        ["recorded_floor"] = candidate.Floor.ToString(),
-                        ["released_cards"] = releasedCards.ToString(),
-                        ["released_potions"] = releasedPotions.ToString(),
-                        ["next"] = sequence.Next.ToString()
-                    });
-            }
-        }
-        if (changed)
-            ReviewRuntime.Persist(run);
-    }
-
-    private static int ReleaseCardRange(CardSequence? rewards, List<RngNode> nodes, int nodeIndex,
-        int mappedStart)
-    {
-        if (rewards == null)
-            return 0;
-        var (start, end) = RewardRange(nodes, nodeIndex, mappedStart, rewards.Entries.Count, card: true);
-        var released = 0;
-        for (var i = start; i < end; i++)
-            if (rewards.ReleaseAt(i))
-                released++;
-        return released;
-    }
-
-    private static int ReleasePotionRange(PotionSequence? rewards, List<RngNode> nodes, int nodeIndex,
-        int mappedStart)
-    {
-        if (rewards == null)
-            return 0;
-        var (start, end) = RewardRange(nodes, nodeIndex, mappedStart, rewards.Entries.Count, card: false);
-        var released = 0;
-        for (var i = start; i < end; i++)
-            if (rewards.ReleaseAt(i))
-                released++;
-        return released;
-    }
-
-    private static (int Start, int End) RewardRange(List<RngNode> nodes, int nodeIndex,
-        int mappedStart, int rewardCount, bool card)
-    {
-        var start = mappedStart >= 0 ? mappedStart : nodeIndex;
-        if (nodeIndex + 1 >= nodes.Count)
-            return (start, rewardCount);
-        var next = card ? nodes[nodeIndex + 1].CardSequenceIndex : nodes[nodeIndex + 1].PotionSequenceIndex;
-        return (start, next >= 0 ? next : start + 1);
     }
 
     /// <summary>
@@ -170,7 +86,6 @@ internal static class RngOverrides
         plan.SequenceEndActive = false;
         ReviewLog.Override(run, "sequence_end_hold", null, subject,
             "录制节点回退前保留序列结束随机数", Counters(plan.SequenceEndRng));
-        ReviewRuntime.Persist(run);
     }
 
     /// <summary>
@@ -190,7 +105,6 @@ internal static class RngOverrides
         Apply(run, player, snapshot);
         ReviewLog.Override(run, "sequence_end", null, subject, $"{note}，使用序列结束随机数",
             Counters(snapshot));
-        ReviewRuntime.Persist(run);
     }
 
     /// <summary>
@@ -211,7 +125,6 @@ internal static class RngOverrides
 
         var snapshot = MergeForward(plan.SequenceEndRng, RngSnapshot.Capture(run, player));
         plan.SequenceEndRng = snapshot;
-        ReviewRuntime.Persist(run);
         ReviewLog.Override(run, "sequence_end_capture", null, $"floor {run.TotalFloor}",
             "回填序列结束随机数", Counters(snapshot));
     }
@@ -280,7 +193,6 @@ internal static class RngOverrides
         RememberSequenceEndBeforeReplay(run, player, relicId);
         Apply(run, player, node.Snapshot);
         ReviewLog.Override(run, "relic_rng", null, relicId, "遗物获取前随机数覆写");
-        ReviewRuntime.Persist(run);
     }
 
     /// <summary>

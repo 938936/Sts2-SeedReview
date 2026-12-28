@@ -64,6 +64,7 @@ SeedReview/
     └── UI/
         ├── HistoryPicker.cs        # 存档 1/2/3 历史选择器（分页 + 单条导出）
         ├── RecordPicker.cs         # 详细记录浏览器
+        ├── LogPicker.cs            # 历史复盘日志浏览器（分页 + 单条导出/删除）
         ├── ImportDialog.cs         # 导入/导出文件对话框与共享 JSON 导入校验
         ├── ClipboardImportDialog.cs # 剪贴板/手动粘贴导入窗口
         ├── MainMenuReviewButton.cs # 主菜单 RitsuLib 图标下方的复盘快捷按钮
@@ -127,6 +128,7 @@ SeedReview/
 - 保存当前复盘计划 `Active.Plan`。
 - 保存待启动计划 `PendingPlan`。
 - 通过 RitsuLib `RunSavedData<ReviewRunState>` 持久化。
+- 记录当前 `RunState` 所有者；奖励/RNG 分配只修改内存，`CaptureForSave` 仅在 `RunManager.ToSave` Prefix 附着当前快照，避免读档重存编号时把旧对局进度覆盖到新对局。
 - 提供房间键：
 
 ```text
@@ -199,11 +201,14 @@ SeedReview/
 
 #### `ReviewLog`
 
-- `Start(plan, history, sourceJson)`：写 `review-start.json`。
+- `Start(plan, history, sourceJson)`：创建 `日期时间_种子_Unix时间` 目录并写 `review-start.json`。
+- `AttachRecord(record)`：写 `review-record.json`，用记录 ID 关联复盘对局自身的详细记录。
 - `Floor(run, room)`：追加 `floors.jsonl`。
 - `SaveRun(run, save)`：每次存档写 `save-XXX.json`。
 - `Override(...)`：记录覆写前后值。
-- `ExportLatestLogs(dir)`：把最近一局日志打包为 ZIP。
+- `ListLogs()`：列出所有非空日志并关联仍存在的详细记录；旧日志按种子、角色和创建时间兼容匹配。
+- `ExportLogs(entry, dir)`：把指定的历史日志打包为 ZIP。
+- `DeleteLogs(folder)` / `DeleteForRecord(record)`：单独删除日志或随详细记录联动删除。
 - `ExportAllRecords(dir)`：把全部详细记录打包为 ZIP。
 
 ### 3.3 `Records` 目录
@@ -220,12 +225,12 @@ SeedReview/
 - `Merchant(...)`：记录商店初始卡牌、药水、遗物库存。
 - `MerchantRestock(...)`：记录送货员补货（槽位、序号、补货后的商品）。
 - `ChooseOption(...)`：记录事件选项。
-- `OnSave(...)`：每次存档持久化。
+- `OnSave(...)`：原版存档时持久化；通过 `RunState` 所有者检查跳过读档早期 `IncrementNumReloads` 的旧内存记录。
 - `Finish(SerializableRun, ...)`：对局结束时写入完整记录，并写入胜利 / 放弃结果。主菜单「放弃」时没有存活的 `RunState`，`Finish` 会按 `seed + StartTime` 从磁盘找回最后一份未完成记录再收尾。
 
 #### `RecordStore`
 
-- 详细记录保存、读取、删除、导入。
+- 详细记录保存、读取、删除、导入；删除单条或全部复盘记录时，通过 `ReviewLog.DeleteForRecord` 同步删除对应日志。
 - 导入的外部记录写入 `records` 目录，`ProfileId = 0`、`Imported = true`，在记录浏览器中固定归入「未指定存档」；已存在的同 `Id` 记录不会被重复导入覆盖。
 - 记录位置（ModStorage，模组专属存储目录，不再使用 `%APPDATA%\SlayTheSpire2\SeedReview`）：
 
@@ -247,6 +252,7 @@ SeedReview/
   - 左右两侧分别是可自动换行的信息块和「复盘」「导出」按钮。
   - 「导出」把 `RunHistory` 重新序列化为 JSON 写出（内容等价，可再次导入或分享）。
 - `RecordPicker`：详细记录浏览器，每页 30 条，并提供「全部 / 存档 1·2·3 / 未指定存档」分页，与原版历史选择页一致地区分记录来源。新记录直接保存 `ProfileId`，旧记录按 `StartTime` 匹配各存档历史文件。信息使用自动换行的 `Label` 面板，避免长文本把「复盘 / 导出 / 删除」按钮挤出窗口。对局状态显示为「进行中 / 胜利 / 失败 / 放弃」，旧记录缺少胜负字段时回退为「已结束」。
+- `LogPicker`：历史复盘日志浏览器，复用详细记录的来源存档分类、描述和 30 条分页，只列出实际存在的日志；每条提供「导出 / 删除」，没有对应详细记录的日志使用 `review-start.json` 中的计划信息显示。
 - `VersionWarningDialog`：旧版本记录在随机数覆写前显示的版本提醒，绿色按钮为「使用奖励序列覆写模式复盘」，另一个按钮为「继续使用随机数覆盖复盘」；通过 `WindowKit.CreateDialog` 和 `WindowKit.ApplyRecommendedTone` 构建。
 - 导出时先隐藏承载列表的 `Window`：嵌入式 Godot `Window` 始终位于普通 `CanvasLayer` 之上，若不隐藏会遮住 `RitsuFileDialog`；确认、取消或异常后恢复。
 - `MainMenuReviewButton`：在主菜单 RitsuLib 设置图标下方添加「复盘」按钮，点击后通过 `ModSettingsNavigator.RequestOpenByIds` 打开本 Mod 设置页。
@@ -272,11 +278,12 @@ SeedReview/
 | 11 | `MerchantRelicEntry.RestockAfterPurchase` | Postfix | 覆写或记录送货员遗物补货 |
 | 12 | `EventOption.Chosen` | Prefix | 记录玩家选择的事件选项 |
 | 13 | `EventSynchronizer.BeginEvent` | Postfix | 事件 mutable 实例创建后记录可见选项（不能在建房 Prefix 访问 `LocalMutableEvent`） |
-| 14 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 持久化复盘状态、写存档日志、持久化详细记录 |
-| 15 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志（含主菜单放弃） |
-| 13 | `RelicCmd.Obtain(RelicModel,Player,int)` | Prefix | 遗物获取前随机数覆写 / 记录遗物 |
-| 14 | `NRunHistory.DisplayRun` | Postfix | 历史记录页面添加“复盘此局”按钮 |
-| 17 | `NMainMenu._Ready` | Postfix | 主菜单 RitsuLib 图标下方添加「复盘」快捷按钮 |
+| 14 | `RunManager.ToSave` | Prefix | 在原版构建存档快照时附着当前复盘进度，随后由 RitsuLib 序列化 |
+| 15 | `RunSaveManager.SaveRun(SerializableRun,bool)` | Postfix | 写存档日志、持久化详细记录；不再回写复盘状态，读档重存编号时跳过旧所有者数据 |
+| 16 | `RunHistoryUtilities.CreateRunHistoryEntry` | Postfix | 结束复盘/记录并写最终日志（含主菜单放弃） |
+| 17 | `RelicCmd.Obtain(RelicModel,Player,int)` | Prefix | 遗物获取前随机数覆写 / 记录遗物 |
+| 18 | `NRunHistory.DisplayRun` | Postfix | 历史记录页面添加“复盘此局”按钮 |
+| 19 | `NMainMenu._Ready` | Postfix | 主菜单 RitsuLib 图标下方添加「复盘」快捷按钮 |
 
 ---
 
@@ -508,7 +515,7 @@ RelicCmd.Obtain Prefix
 ```
 
 - 常规覆写按 `RngNode.CardSequenceIndex` / `PotionSequenceIndex` 对齐当前 RNG 节点，并加房间内奖励组序号；不能再用 RNG 与奖励各自独立的 `Next`，否则会重复上一场奖励。旧计划缺少索引时回退到 RNG 节点序号。
-- 先进入可选战斗再 SL 回事件时，`RollbackOptionalEventCombat` 通过 `ReleaseAt` 撤销该战斗的 RNG 和常规奖励区间；改选不战斗时节点留给下一场，普通战斗分配不回滚。恢复已完成战斗的房间栈基座不进入此路径。
+- 先进入可选战斗再 SL 时，直接恢复原版存档里的 RNG 与常规奖励分配；最后一次原版存档之后的内存进度不会写回旧存档，因此不再使用 `RollbackOptionalEventCombat` / `ReleaseAt` 做事后回滚。改选不战斗时该节点自然留给下一场，反复读取已完成战斗的奖励也始终使用同一分配。
 - 旧记录没有来源字段时，`PlanBuilder.IsOptionalEventCombat` 通过同幕同层、同地图点类型的事件与战斗节点推导；旧版训练假人通过模型 `ShouldGiveRewards` 排除。普通可选战斗的旧节点 `RelicRewards` 作为额外遗物回退，旧卡牌/药水不做这种混合来源猜测。
 - `CombatRoom.ExtraRewards` 按奖励实例识别；训练假人战斗结束返回事件后产生的额外奖励，通过同一地图点的双房间历史识别。
 - 额外遗物在 `RelicReward.Populate` 时记录最终模型与来源，`RelicCmd.Obtain` 再写入对应事件选项；特殊卡牌只记录事件额外来源，不混入普通战斗特殊奖励。
@@ -543,10 +550,14 @@ EventSynchronizer.BeginEvent Postfix
   │
   └── RunRecorder.EnterEvent：记录事件创建后的可见选项
 
+RunManager.ToSave Prefix
+  │
+  └── ReviewRuntime.CaptureForSave：以原版存档边界附着当前复盘进度
+
 RunSaveManager.SaveRun Postfix
   │
-  ├── ReviewLog.SaveRun：复盘日志
-  └── RunRecorder.OnSave：写磁盘
+  ├── ReviewLog.SaveRun：复盘日志（仅当前 RunState 所有者）
+  └── RunRecorder.OnSave：写磁盘（跳过读档早期的旧内存记录）
 
 CreateRunHistoryEntry Postfix
   │
@@ -568,7 +579,7 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
     .Register<ReviewRunState>("review", ...)
 ```
 
-写入对局存档。RitsuLib 会在 `RunManager.ToSave` 时捕获，在 `RunState.FromSerializable` 后恢复。
+写入对局存档。SeedReview 在 `RunManager.ToSave` Prefix 调用 `CaptureForSave` 附着当前内存状态，RitsuLib 随后在 `ToSave` Postfix 捕获，并在 `RunState.FromSerializable` 后恢复。覆写发生时不再实时持久化；`IncrementNumReloads` 也不再把上一对局的 `Active` 写入新 `RunState`。
 
 ### 6.2 序列分配键
 
@@ -590,13 +601,20 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 
 ## 7. 日志结构
 
+新日志目录为 `logs/yyyyMMdd-HHmmss_<Seed>_<CreatedAt>`；种子段会替换非法字符并截断到 20 字符，完整种子仍在 JSON 中。旧目录 `logs/<StartTime>_<Unix>` 继续支持枚举、导出和记录匹配。
+
 ### 7.1 `review-start.json`
 
 - `plan`：完整复盘计划
 - `history`：原版历史记录 JSON
 - `source_json`：导入时的原始 JSON
 
-### 7.2 `save-XXX.json`
+### 7.2 `review-record.json`
+
+- `record_id`：本次复盘对局自身详细记录的不可变 ID，由 `RunRecorder.Start` / `Resume` 关联。
+- 自动记录关闭或旧版日志可能没有此文件；日志选择器仍通过 `plan` 显示这些日志。
+
+### 7.3 `save-XXX.json`
 
 - 存档序号、时间、种子、幕、楼层
 - 当前房间类型和模型
@@ -606,7 +624,7 @@ RitsuLibFramework.GetRunSavedDataStore("SeedReview")
 - 各奖励序列进度
 - 已发生的覆写记录（含 `Details` 结构化上下文，如卡牌基础/附加候选数量）
 
-### 7.3 `floors.jsonl`
+### 7.4 `floors.jsonl`
 
 每个房间一行：
 

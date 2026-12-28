@@ -160,7 +160,7 @@ internal static class RecordPicker
         Refresh(0);
     }
 
-    private static int CurrentProfileId()
+    internal static int CurrentProfileId()
     {
         try
         {
@@ -177,7 +177,7 @@ internal static class RecordPicker
     /// StartTime and live in per-profile history folders, so they can be matched without parsing
     /// the history JSON.
     /// </summary>
-    private static Dictionary<long, int> BuildHistoryProfileMap()
+    internal static Dictionary<long, int> BuildHistoryProfileMap()
     {
         var result = new Dictionary<long, int>();
         try
@@ -198,7 +198,7 @@ internal static class RecordPicker
         return result;
     }
 
-    private static int ProfileOf(DetailedRunRecord record, IReadOnlyDictionary<long, int> historyProfiles)
+    internal static int ProfileOf(DetailedRunRecord record, IReadOnlyDictionary<long, int> historyProfiles)
     {
         if (record.Imported)
             return 0;
@@ -207,7 +207,7 @@ internal static class RecordPicker
         return historyProfiles.TryGetValue(record.StartTime, out var profile) ? profile : 0;
     }
 
-    private static string Describe(DetailedRunRecord record, int profileId)
+    internal static string Describe(DetailedRunRecord record, int profileId, string? details = null)
     {
         var character = "未知角色";
         if (!string.IsNullOrWhiteSpace(record.Character))
@@ -231,7 +231,7 @@ internal static class RecordPicker
             ? "  |  " + ReviewModeName(record.ReviewMode)
             : "";
         var imported = record.Imported ? "  |  导入" : "";
-        return $"{time}  |  {save}  |  {character}  |  A{record.Ascension}  |  {mode}  |  种子 {record.Seed}  |  {record.Nodes.Count} 节点  |  {status}{review}{imported}";
+        return $"{time}  |  {save}  |  {character}  |  A{record.Ascension}  |  {mode}  |  种子 {record.Seed}  |  {details ?? $"{record.Nodes.Count} 节点"}  |  {status}{review}{imported}";
     }
 
     private static string StatusName(DetailedRunRecord record)

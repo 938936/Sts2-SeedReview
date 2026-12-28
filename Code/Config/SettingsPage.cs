@@ -60,10 +60,10 @@ internal static class SettingsPage
                     .AddButton(
                         "export_logs",
                         ModSettingsText.Literal("导出复盘日志"),
-                        ModSettingsText.Literal("导出 ZIP"),
+                        ModSettingsText.Literal("选择日志"),
                         ExportDialogs.ExportLogs,
                         ModSettingsButtonTone.Accent,
-                        ModSettingsText.Literal("将最近一局复盘日志打包导出到所选目录，用于问题反馈。"))
+                        ModSettingsText.Literal("按来源存档选择任意已保存的复盘日志，单独打包导出或删除，用于问题反馈。"))
                     .AddButton(
                         "export_records",
                         ModSettingsText.Literal("导出对局记录"),

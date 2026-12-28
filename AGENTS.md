@@ -68,9 +68,8 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
 - 遗物直接奖励要记录来源并按序列覆写：`RelicRewardSource` 标记奖励实例，详细记录写入 `DetailedNodeRecord.RelicTriggers`，计划汇总到 `ReviewPlan.Relics`；可重复触发的遗物（`TINY_MAILBOX`、`DREAM_CATCHER`）按触发顺序消费，随机数覆写模式下也只覆写这些被标记来源的奖励。
 - 可选事件战斗通过 `CombatRoom.ParentEventId` 识别，记录 `IsOptionalEventCombat`、实际选项与 `RegularRewardsCancelled`。常规 RNG/奖励和事件额外奖励分表保存；未进入战斗时常规序列不动，当前是事件战斗或使用其 RNG 时才在战斗结束后覆写常规奖励，额外奖励仅在事件 + 选项 + 原局进入战斗一致时覆写。`ShouldGiveRewards = false` 的事件战斗不占常规序列，旧记录按同层事件 + 战斗节点推导。
 - 常规奖励覆写必须按 `RngNode.CardSequenceIndex` / `PotionSequenceIndex` 加房间内奖励组序号取项，不能让 RNG 与奖励序列各自只按 `Next` 推进；旧计划缺少索引时才回退到 RNG 节点序号。
-- 先进入可选事件战斗再 SL 回事件时，必须用 `RollbackOptionalEventCombat` 撤销该战斗的 RNG 与常规奖励分配；改选不战斗时把节点留给下一场战斗。恢复已完成战斗的房间栈基座 / 事件正常 Resume 不得回滚，普通战斗分配不得撤销。
-- 序列消费必须用分配键（`roomKey:kind:ordinal`）并持久化；读档后不能重复推进 `Next`。
-  每次覆写/推进后调用 `ReviewRuntime.Persist(run)`。
+- 可选事件战斗 SL 必须直接以原版存档快照恢复 RNG 与常规奖励分配，不要在覆写时实时持久化后再回滚；改选不战斗时节点自然留给下一场战斗，奖励界面反复 SL 不得逐组推进。
+- 序列消费必须使用分配键（`roomKey:kind:ordinal`），读档后不能重复推进 `Next`。覆写只更新内存，统一在 `RunManager.ToSave` Prefix 调用 `ReviewRuntime.CaptureForSave`；原版读档会在 `InitializeSavedRun` 前执行 `IncrementNumReloads`，此阶段不得把上一 `RunState` 的 `Active` / `RunRecorder.Current` 写回新对局。
 - `ReviewLog.SaveRun` / `Override` 只在 `ReviewRuntime.IsActive` 时写日志；不要污染上一局复盘日志。
 - 详细记录的复盘对局也会写 `records`，以便玩家对复盘对局再次复盘。
 - `RunRecorder.Finish` 必须能在没有存活 `RunState` 时工作（主菜单放弃），按 `seed + StartTime` 从磁盘兜底。
@@ -87,7 +86,7 @@ SeedReview（种子复盘）是《杀戮尖塔 2》的纯 DLL Mod，基于 Ritsu
   - `seedreview latest`：用最新历史开始复盘
   - `seedreview history`：打开历史选择器
   - `seedreview record`：打开详细记录浏览器
-  - `seedreview export`：打包最近复盘日志到模组存储 `exports/` 并打开目录
+  - `seedreview export`：打开历史复盘日志选择窗口，可单独导出或删除
 - 可用 `sts2-modding` MCP 的 GodotExplorer 检查场景树；注意当前 `explorer_call_method` 实际只调用**无参数**方法。
 - 快速验证复盘：
   - 开启复盘 → 控制台 `fight CULTISTS_NORMAL` 强制战斗 → `kill all` → 打开卡牌奖励。

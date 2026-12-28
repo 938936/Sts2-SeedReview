@@ -150,25 +150,37 @@ internal static class ImportDialog
 
 internal static class ExportDialogs
 {
-    internal static void ExportLogs()
+    internal static void ExportLogs() => LogPicker.Show();
+
+    internal static void ExportLog(ReviewLogEntry entry, Window? ownerWindow = null)
     {
         var tree = Engine.GetMainLoop() as SceneTree;
         if (tree?.Root == null)
             return;
-        RitsuFileDialog.Show(tree.Root, new RitsuFileDialogOptions
+        HideOwnerWindow(ownerWindow);
+        try
         {
-            Title = "选择日志导出目录",
-            Mode = FileDialog.FileModeEnum.OpenDir,
-            StateKey = "SeedReview.export.logs"
-        }, paths =>
+            RitsuFileDialog.Show(tree.Root, new RitsuFileDialogOptions
+            {
+                Title = "选择日志导出目录",
+                Mode = FileDialog.FileModeEnum.OpenDir,
+                StateKey = "SeedReview.export.logs"
+            }, paths =>
+            {
+                RestoreOwnerWindow(ownerWindow);
+                if (paths.Count == 0)
+                    return;
+                if (ReviewLog.ExportLogs(entry, paths[0]))
+                    RitsuToastService.ShowInfo("复盘日志已打包导出。", "种子复盘");
+                else
+                    RitsuToastService.ShowError("导出复盘日志失败，或该日志已被删除。", "种子复盘");
+            }, () => RestoreOwnerWindow(ownerWindow));
+        }
+        catch
         {
-            if (paths.Count == 0)
-                return;
-            if (ReviewLog.ExportLatestLogs(paths[0]))
-                RitsuToastService.ShowInfo("复盘日志已打包导出。", "种子复盘");
-            else
-                RitsuToastService.ShowWarning("没有找到复盘日志。", "种子复盘");
-        });
+            RestoreOwnerWindow(ownerWindow);
+            throw;
+        }
     }
 
     internal static void ExportRecord(DetailedRunRecord record, Window? ownerWindow = null)

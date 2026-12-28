@@ -74,6 +74,8 @@
   - `RelicRewardRecord.CopyForNewRun()`
   - `RewardGroup.Copy()`
 - 旧计划缺少新字段时，覆写层必须能降级处理，例如旧计划把遗物追加牌放在 `Cards` 中，则按战斗 4 张做兜底拆分。
+- 复盘进度只在 `RunManager.ToSave` 构建原版存档快照时附着到 RitsuLib；奖励/RNG 覆写中的分配停留在内存。不要在每次覆写后实时 `Persist` 再为 SL 做补偿回滚。
+- 原版读档会在 `InitializeSavedRun` 之前执行 `IncrementNumReloads`。此时静态 `Active` / `RunRecorder.Current` 仍属于上一对局，必须用 `RunState` 所有者检查阻止写回，否则会覆盖刚导入的存档快照。
 
 ---
 

@@ -199,7 +199,7 @@ SeedReview debug: ...
 seedreview latest      # 用当前存档最新历史开始复盘
 seedreview history     # 打开历史记录选择器
 seedreview record      # 打开详细记录浏览器
-seedreview export      # 打包最近复盘日志到模组存储 exports/ 并打开目录
+seedreview export      # 打开历史复盘日志选择窗口，可单独导出或删除
 ```
 
 控制台命令实现：`Code/Commands/SeedReviewConsoleCmd.cs`。
@@ -214,7 +214,7 @@ seedreview export      # 打包最近复盘日志到模组存储 exports/ 并打
 %APPDATA%\SlayTheSpire2\steam\<SteamID>\mod_data\seedreview-c56c29b6d81d9eba\data\exports
 ```
 
-ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > : " \ | ? *` 等字符；新增文件名时注意长度，不要把长种子拼进文件名。设置页「打开记录目录」或在控制台执行 `seedreview export` 可直接打开该目录。
+ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > : " \ | ? *` 等字符；新增文件名时注意长度。日志目录会包含种子，但必须清理非法字符并限制种子段长度（当前最多 20 字符），完整种子仍保存在 `review-start.json`。设置页「打开记录目录」可直接打开该目录；控制台执行 `seedreview export` 会打开历史日志选择窗口。
 
 对局存档中的 RitsuLib 数据：
 
@@ -246,7 +246,7 @@ ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > :
 5. 进入商店后，商店卡牌/药水/遗物按记录覆写；持有送货员时补货也按记录覆写；购买星系仪后其卡牌奖励按记录覆写。
 6. 触发事件并选择已记录选项，奖励被覆写。
 7. 存档/读档后，奖励序列不会从头开始。
-8. 复盘日志目录生成 `review-start.json`、`save-XXX.json`、`floors.jsonl`。
+8. 复盘日志目录以 `日期时间_种子_Unix时间` 命名，生成 `review-start.json`、`review-record.json`、`save-XXX.json`、`floors.jsonl`，且最长路径不超过 ModStorage 限制。
 9. 正常开启一局标准对局，确认 `records` 目录生成详细记录。
 10. 使用详细记录复盘，确认进入房间时随机数被恢复，奖励自然生成。
 11. 复盘对局生成自己的详细记录；结束或从主菜单放弃后，该记录标记为已结束，并能在历史页面再次复盘。
@@ -274,6 +274,9 @@ ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > :
 33. 用旧版本记录的详细记录（没有 `ModVersion`，或手动改掉版本）开始复盘：先弹出绿色「使用奖励序列覆写模式复盘」和「继续使用随机数覆盖复盘」按钮；分别选择后按对应模式启动，`review-start.json` 的 `plan.Mode` 正确。
 34. 导入外部详细记录 JSON：记录被写入 `records` 目录，在「未指定存档」分页可见并标记「导入」；导入后开启的复盘对局仍记录在当前存档分页下。
 35. 版本相同的详细记录不会弹出版本提示。
+36. `DetailedRandom` 可选事件战斗结束后，在奖励界面连续两次以上「保存并退出 → 继续对局」：候选始终相同，`current_run.save` 中仍是战斗结束时的分配，不出现 `card:0 / card:1 / card:2` 随 SL 逐次增加；先战斗再 SL 改选不战斗时，下一场战斗使用该可选节点。
+37. 设置页「导出复盘日志」打开历史日志窗口：旧日志和按记录 ID 关联的新日志均归入正确存档，只有日志而没有详细记录的条目归入「未指定存档」；单条导出 ZIP 内容属于所选对局，删除后列表立即移除，取消目录选择后列表窗口恢复。
+38. 删除一条复盘对局详细记录后，其对应日志目录同时删除，其他种子/对局日志不受影响；「删除全部记录」也清理所有已关联日志，但没有详细记录的孤儿日志保留并仍可单独导出/删除。
 
 ### 5.6 排障
 
@@ -324,7 +327,7 @@ ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > :
 - 宝箱节点（含问号开出的宝箱）按 `Treasure` 序列恢复 `RunRngType.TreasureRoomRelics`，保证遗物稀有度一致。
 - 可选事件战斗必须区分常规与事件额外奖励：未进入战斗时常规序列不动；当前是事件战斗或使用其 RNG 节点时，战斗结束后覆写常规奖励；额外奖励按事件 + 实际选项匹配，原局未进入战斗则自然生成。
 - 常规覆写按 `RngNode.CardSequenceIndex` / `PotionSequenceIndex` 加房间内奖励组序号取项；同一房间多组奖励会使 RNG 与扁平奖励条目不满足 1:1，禁止简单用 RNG 序号替代全部奖励索引。
-- 先进入可选战斗再 SL 回事件时必须撤销该战斗的 RNG/常规奖励分配，使用 `ReleaseAt` 精确回滚；不要撤销普通战斗，也不要在恢复已完成战斗或事件正常 Resume 时回滚。
+- 先进入可选战斗再 SL 时必须以原版存档快照恢复 RNG/常规奖励分配，不要在覆写时实时持久化后再用 `ReleaseAt` 回滚。原版在 `InitializeSavedRun` 之前会执行 `IncrementNumReloads`，此阶段绝不能用上一 `RunState` 的 `Active` / `Current` 覆盖新对局。
 - `Encounter.ShouldGiveRewards = false` 的可选战斗（如训练假人）不占常规 RNG/奖励序列；不要为它补空项，否则后续战斗会错位。
 - 不要恢复 `Shuffle`、`CombatCardGeneration`、`CombatPotionGeneration`、`CombatCardSelection`、`CombatEnergyCosts`、`CombatTargets`、`MonsterAi` 等战斗随机流。
 - 修改 `RewardRngPolicy` 前必须确认不会影响战斗。
@@ -352,7 +355,7 @@ ModStorage 的数据名（含 `/`）最长 72 个字符，且不能包含 `< > :
 1. 找到奖励最终生成的方法。
 2. 在 Postfix 中调用 `RewardOverrides` 的序列选择逻辑。
 3. 记录原始值和替换值到 `ReviewLog.Override`。
-4. 调用 `ReviewRuntime.Persist(run)` 保存序列进度。
+4. 只更新当前内存中的序列分配；`RunManager.ToSave` Prefix 会统一调用 `ReviewRuntime.CaptureForSave`，不要在覆写点额外实时持久化。
 5. 在 `PlanBuilder` 中补充对应的序列来源。
 
 ### 7.3 新增详细记录字段
@@ -495,7 +498,8 @@ powershell -ExecutionPolicy Bypass -File upload\Upload-SeedReview.ps1
 检查：
 
 - `current_run.save` 中 `_ritsulib` 下是否存在 `SeedReview.review`。
-- `ReviewRuntime.Persist` 是否在覆写后被调用。
+- `RunManager.ToSave` Prefix 是否调用 `ReviewRuntime.CaptureForSave`；覆写点不应再实时 `Persist`。
+- 是否在读档早期 `IncrementNumReloads` 把上一 `RunState` 的复盘状态或详细记录写回新对局。
 - RitsuLib 版本是否与游戏版本匹配。
 
 ---

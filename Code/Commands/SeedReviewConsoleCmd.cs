@@ -4,7 +4,6 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Saves;
 using SeedReview.Records;
 using SeedReview.Review;
-using SeedReview.Storage;
 using SeedReview.UI;
 
 namespace SeedReview.Commands;
@@ -35,11 +34,8 @@ public sealed class SeedReviewConsoleCmd : AbstractConsoleCmd
                 RecordPicker.Show(ReviewStarter.StartFromRecord);
                 return new CmdResult(true, "Opened SeedReview record browser.");
             case "export":
-                var archive = ReviewLog.ExportLatestLogsToStorage();
-                if (archive == null)
-                    return new CmdResult(false, "No review logs found.");
-                ModData.ShowFolder();
-                return new CmdResult(true, $"Exported logs to the mod storage ({archive}) and opened its folder.");
+                LogPicker.Show();
+                return new CmdResult(true, "Opened SeedReview historical log picker.");
             default:
                 return new CmdResult(false, "Usage: seedreview [latest|history|record|export]");
         }

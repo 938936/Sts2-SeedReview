@@ -258,7 +258,6 @@ internal static class RewardOverrides
                      $"vanillaExtra={vanillaExtraCount} final=[{replacement}]");
         }
 
-        ReviewRuntime.Persist(run);
     }
 
     private static void ApplyCurrentRelicCardModifiers(CardReward reward, RunState run, Player player,
@@ -330,7 +329,6 @@ internal static class RewardOverrides
             });
             PotionProperty.GetSetMethod(true)!.Invoke(reward, [potion]);
             ReviewLog.Override(run, "potion_reward", null, slot.PotionId, "药水奖励覆写");
-            ReviewRuntime.Persist(run);
         }
         catch (Exception error)
         {
@@ -373,7 +371,6 @@ internal static class RewardOverrides
             : sequence.Take(key, ReviewRuntime.HasWhiteBeastStatue(player));
         if (slot == null)
             return;
-        ReviewRuntime.Persist(run);
 
         var existing = set.Rewards.OfType<PotionReward>().Where(r => !IsEventExtraReward(r)).ToList();
         if (string.IsNullOrWhiteSpace(slot.PotionId))
@@ -428,17 +425,13 @@ internal static class RewardOverrides
             var current = RelicField.GetValue(reward) as RelicModel;
             var currentId = current?.Id.ToString();
             if (currentId == expected)
-            {
-                ReviewRuntime.Persist(run);
                 return;
-            }
             try
             {
                 var replacement = ModelDb.GetById<RelicModel>(ModelId.Deserialize(expected)).ToMutable();
                 RelicField.SetValue(reward, replacement);
                 ReviewLog.Override(run, "event_extra_relic", currentId, expected,
                     "可选事件战斗的额外遗物按事件与选项覆写");
-                ReviewRuntime.Persist(run);
             }
             catch (Exception error)
             {
@@ -481,14 +474,10 @@ internal static class RewardOverrides
         {
             var current = CardOf(reward)?.Id.ToString();
             if (current == cardRef.Id)
-            {
-                ReviewRuntime.Persist(run);
                 return;
-            }
             SpecialCardField.SetValue(reward, cardRef.Create(reward.Player));
             ReviewLog.Override(run, "event_extra_special_card", current, cardRef.Id,
                 "可选事件战斗的额外特殊卡牌按事件与选项覆写");
-            ReviewRuntime.Persist(run);
         }
         catch (Exception error)
         {
@@ -521,7 +510,6 @@ internal static class RewardOverrides
                 ApplyMerchantStock(inventory, merchant, player);
             else if (merchant is { Skip: true })
                 Log.Info($"SeedReview: merchant override skipped act={merchant.Act} floor={merchant.Floor}.");
-            ReviewRuntime.Persist(run);
             return;
         }
 
@@ -557,7 +545,6 @@ internal static class RewardOverrides
             }
         }
 
-        ReviewRuntime.Persist(run);
     }
 
     private static RewardGroup? ResolveCardGroup(ReviewPlan plan, RunState run, Player player,
@@ -721,7 +708,6 @@ internal static class RewardOverrides
                 break;
         }
 
-        ReviewRuntime.Persist(run);
     }
 
     private static void ApplyMerchantCard(MerchantCardEntry entry, CardRef cardRef, Player player,

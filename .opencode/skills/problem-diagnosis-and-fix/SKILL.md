@@ -78,7 +78,7 @@ current_run.save 中的 _ritsulib → SeedReview → review
 | 卡牌多/少 | `RewardGroup.Cards` / `AddedCards`；当前遗物；`CardReward.OptionCount`；`Populate()` 实际候选 |
 | 奖励整体偏移 | `PlanBuilder` 的 3/4 张分组；同房间多次卡牌奖励 |
 | 商店/事件奖励错 | `Events` / `Relics` 记录；事件选项键；`MerchantInventory.Setup` |
-| 读档后错位 | 分配键 `roomKey:kind:ordinal`；`Assignments` / `Next`；`ReviewRuntime.Persist` |
+| 读档后错位 | 分配键 `roomKey:kind:ordinal`；`Assignments` / `Next`；`RunManager.ToSave` / `CaptureForSave`；读档早期是否回写旧 `RunState` |
 | 随机数模式偏差 | `RewardRngPolicy` 白名单；`RngOverrides.ApplyForRoom`；`floors.jsonl` 快照 |
 | Mod/设置页缺失 | `SeedReview.json`、RitsuLib 版本、`PatchAll` 异常 |
 
@@ -163,7 +163,7 @@ python .opencode/skills/problem-diagnosis-and-fix/scripts/inspect_review_log.py 
 - [ ] 随机数只恢复 `RewardRngPolicy` 白名单，不碰战斗随机流。
 - [ ] 序列耗尽 / 原记录外的事件 / 休息处等无奖励序列房间会使用“序列结束随机数”检查点（`ApplySequenceEnd` + `RoomExited` 回填）。
 - [ ] 遗物直接奖励记录了 `RelicTriggers`，随机数覆写模式也按 `RelicRewardRecord` 覆写；重复触发的遗物按顺序消费。
-- [ ] 序列使用分配键并 `Persist`。
+- [ ] 序列使用分配键；覆写只更新内存，存档统一走 `RunManager.ToSave` / `CaptureForSave`，不在读档重存编号时回写旧状态。
 - [ ] 水晶球占卜（`CRYSTAL_SPHERE`）仍然跳过。
 - [ ] 修改行为后同步 `README.md` / `docs/` / `AGENTS.md`。
 
